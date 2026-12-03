@@ -63,7 +63,7 @@ class GitManager:
         self.validate_repository(repo_url)
         self.validate_branch(branch)
 
-        job_dir = self.settings.workspace_root / job_id
+        job_dir = self.settings.workspace_root.resolve() / job_id
         repo_dir = job_dir / "repo"
         if job_dir.exists():
             shutil.rmtree(job_dir)
@@ -124,7 +124,7 @@ class GitManager:
     def cleanup_workspace(self, job_id: str) -> None:
         if not self.settings.cleanup_workspace:
             return
-        job_dir = self.settings.workspace_root / job_id
+        job_dir = self.settings.workspace_root.resolve() / job_id
         if job_dir.exists():
             shutil.rmtree(job_dir, ignore_errors=True)
 
