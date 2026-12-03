@@ -98,8 +98,13 @@ class CodexAdapter:
         prompt = self.build_prompt(request, failure_context=failure_context)
         cmd = [
             self.settings.codex_bin,
+            "-a",
+            "never",
             "exec",
             "--json",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "workspace-write",
             "--model",
             self.settings.codex_model,
             "--cd",

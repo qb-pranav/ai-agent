@@ -84,8 +84,20 @@ def test_run_codex_invokes_codex_exec_non_interactively(
 
     assert res.action_taken == "reused"
     cmd = run_mock.call_args[0][0]
-    assert cmd[:6] == ["codex", "exec", "--json", "--model", "gpt-6-luna", "--cd"]
-    assert cmd[6] == str(tmp_path)
+    assert cmd[:11] == [
+        "codex",
+        "-a",
+        "never",
+        "exec",
+        "--json",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "workspace-write",
+        "--model",
+        "gpt-6-luna",
+        "--cd",
+    ]
+    assert cmd[11] == str(tmp_path)
 
 
 def test_run_codex_timeout_raises(
