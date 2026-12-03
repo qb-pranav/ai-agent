@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -112,10 +113,19 @@ class CodexAdapter:
             prompt,
         ]
 
+        env = os.environ.copy()
+        codex_path = Path(self.settings.codex_bin)
+        if codex_path.is_absolute():
+            bin_dir = str(codex_path.parent)
+            existing_path = env.get("PATH", "")
+            if bin_dir not in existing_path.split(os.pathsep):
+                env["PATH"] = f"{bin_dir}{os.pathsep}{existing_path}" if existing_path else bin_dir
+
         try:
             proc = subprocess.run(
                 cmd,
                 cwd=str(workspace),
+                env=env,
                 capture_output=True,
                 text=True,
                 timeout=self.settings.codex_timeout_seconds,
@@ -123,7 +133,7 @@ class CodexAdapter:
             )
         except FileNotFoundError as exc:
             raise CodexExecutionError(
-                f"Codex CLI binary '{self.settings.codex_bin}' not found in PATH"
+                f"Codex CLI binary '{self.settings.codex_bin}' not found in PATH ({exc})"
             ) from exc
         except subprocess.TimeoutExpired as exc:
             raise CodexExecutionError(
