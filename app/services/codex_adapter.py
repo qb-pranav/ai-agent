@@ -28,16 +28,26 @@ class CodexAdapter:
         self,
         request: JobCreateRequest,
         failure_context: Optional[str] = None,
+        aria_snapshot: Optional[str] = None,
     ) -> str:
-        return build_scripting_prompt(request, failure_context=failure_context)
+        return build_scripting_prompt(
+            request,
+            failure_context=failure_context,
+            aria_snapshot=aria_snapshot,
+        )
 
     def run_codex(
         self,
         workspace: Path,
         request: JobCreateRequest,
         failure_context: Optional[str] = None,
+        aria_snapshot: Optional[str] = None,
     ) -> CodexResponse:
-        prompt = self.build_prompt(request, failure_context=failure_context)
+        prompt = self.build_prompt(
+            request,
+            failure_context=failure_context,
+            aria_snapshot=aria_snapshot,
+        )
         cmd = [
             self.settings.codex_bin,
             "-a",

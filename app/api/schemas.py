@@ -80,6 +80,7 @@ class ExecutionResult(BaseModel):
     skipped_tests: int = 0
     duration_seconds: float = 0.0
     output_summary: str = ""
+    aria_snapshot: Optional[str] = None
 
 
 class GitResult(BaseModel):

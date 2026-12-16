@@ -23,6 +23,7 @@ class CodexResponse:
 def build_scripting_prompt(
     request: JobCreateRequest,
     failure_context: Optional[str] = None,
+    aria_snapshot: Optional[str] = None,
 ) -> str:
     """Build the standardized QA automation prompt shared across CLI agents."""
     requirements_json = json.dumps(
@@ -63,6 +64,17 @@ def build_scripting_prompt(
                 "",
                 "Fix only scripting-related issues (selectors, waits, imports, syntax, or test setup). "
                 "Do NOT weaken or alter assertions to mask real application bugs.",
+            ]
+        )
+
+    if aria_snapshot:
+        prompt_parts.extend(
+            [
+                "",
+                "Captured Page ARIA Snapshot on Failure (roles, labels, accessible names):",
+                aria_snapshot,
+                "",
+                "Use the exact accessible roles, labels, and names from this ARIA snapshot when fixing selectors.",
             ]
         )
 

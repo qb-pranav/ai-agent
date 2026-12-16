@@ -113,3 +113,19 @@ def test_run_codex_timeout_raises(
         with pytest.raises(CodexExecutionError, match="timed out"):
             adapter.run_codex(tmp_path, sample_job_request)
 
+
+def test_build_prompt_preserves_failure_context_and_aria_snapshot(
+    test_settings: Settings,
+    sample_job_request: JobCreateRequest,
+) -> None:
+    adapter = CodexAdapter(test_settings)
+    prompt = adapter.build_prompt(
+        sample_job_request,
+        failure_context="X" * 4000,
+        aria_snapshot='- button "Sign In"\n- textbox "Username"',
+    )
+
+    assert "Previous Test Execution Failure Output:" in prompt
+    assert "Captured Page ARIA Snapshot on Failure" in prompt
+    assert '- button "Sign In"' in prompt
+

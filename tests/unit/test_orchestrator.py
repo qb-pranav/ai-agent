@@ -54,6 +54,7 @@ def test_orchestrator_retries_once_and_completes_with_push(
     ]
 
     validator = MagicMock()
+    validator.capture_failure_aria_snapshot.return_value = '- link "PIM"\n- button "Login"'
     validator.run_tests.side_effect = [
         ExecutionResult(
             passed=False,
@@ -90,6 +91,57 @@ def test_orchestrator_retries_once_and_completes_with_push(
     assert stored.git_result.commit_id == "deadbeef"
     assert stored.git_result.push_status == "pushed"
     git_manager.cleanup_workspace.assert_called_once_with(job.job_id)
+    validator.capture_failure_aria_snapshot.assert_called_once()
+    retry_call = codex_adapter.run_codex.call_args_list[1]
+    assert retry_call.kwargs["aria_snapshot"] == '- link "PIM"\n- button "Login"'
+
+
+def test_orchestrator_skips_aria_snapshot_when_first_run_passes(
+    test_settings: Settings,
+    repository: JobRepository,
+    sample_job_request: JobCreateRequest,
+    tmp_path: Path,
+) -> None:
+    job = repository.create_job("job-pass", test_settings.codex_model, sample_job_request)
+
+    git_manager = MagicMock()
+    git_manager.prepare_workspace.return_value = tmp_path / "repo"
+    git_manager.get_changed_files.return_value = [
+        GeneratedFileInfo(path="tests/auth.spec.ts", change_type="modified")
+    ]
+    git_manager.commit_and_push.return_value = GitResult(
+        commit_id="feed1234", push_status="pushed", branch=sample_job_request.branch
+    )
+
+    codex_adapter = MagicMock()
+    codex_adapter.run_codex.return_value = CodexResponse(
+        action_taken="reused",
+        matched_scripts=["tests/auth.spec.ts"],
+        test_command="npx playwright test tests/auth.spec.ts",
+        summary="Passed first try",
+        token_usage=TokenUsage(input_tokens=100, output_tokens=20, total_tokens=120),
+        raw_events_count=1,
+    )
+
+    validator = MagicMock()
+    validator.run_tests.return_value = ExecutionResult(
+        passed=True,
+        exit_code=0,
+        command="npx playwright test tests/auth.spec.ts",
+        total_tests=1,
+        passed_tests=1,
+    )
+
+    orchestrator = JobOrchestrator(
+        settings=test_settings,
+        repository=repository,
+        git_manager=git_manager,
+        codex_adapter=codex_adapter,
+        script_validator=validator,
+    )
+    orchestrator.execute_job(job.job_id, sample_job_request)
+
+    validator.capture_failure_aria_snapshot.assert_not_called()
 
 
 def test_orchestrator_selects_adapter_from_agent_provider(

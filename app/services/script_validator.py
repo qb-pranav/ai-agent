@@ -1,13 +1,68 @@
 import json
+import logging
 import os
+import re
 import shlex
 import subprocess
 import time
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from app.api.schemas import ExecutionResult, GeneratedFileInfo
 from app.config import Settings
+
+logger = logging.getLogger(__name__)
+
+_URL_RE = re.compile(r"https?://[^\s\"'<>`]+")
+
+_ARIA_PROBE_SCRIPT = """
+const targetUrl = process.argv[1];
+const maxChars = Number(process.argv[2] || 3500);
+(async () => {
+  let pw;
+  try { pw = require('playwright'); } catch { pw = require('@playwright/test'); }
+  const browser = await pw.chromium.launch({
+    headless: true,
+    args: ['--no-sandbox', '--disable-dev-shm-usage']
+  });
+  try {
+    const page = await browser.newPage();
+    await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 12000 });
+    await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {});
+    const body = page.locator('body');
+    let out = '';
+    if (typeof body.ariaSnapshot === 'function') {
+      out = await body.ariaSnapshot();
+    }
+    if (!out) {
+      out = await page.evaluate(() => {
+        const items = [];
+        const els = document.querySelectorAll('a,button,input,select,textarea,[role],h1,h2,h3');
+        for (const el of els) {
+          if (el.offsetParent === null && el.tagName !== 'BODY') continue;
+          const tag = el.tagName.toLowerCase();
+          const role = el.getAttribute('role') || tag;
+          const name = (
+            el.getAttribute('aria-label') ||
+            el.getAttribute('placeholder') ||
+            el.innerText ||
+            el.getAttribute('name') ||
+            ''
+          ).trim().replace(/\\s+/g, ' ').slice(0, 80);
+          if (name) items.push(`- ${role} "${name}"`);
+        }
+        return items.join('\\n');
+      });
+    }
+    process.stdout.write(String(out || '').slice(0, maxChars));
+  } finally {
+    await browser.close();
+  }
+})().catch((err) => {
+  process.stderr.write(String((err && err.message) || err));
+  process.exit(1);
+});
+""".strip()
 
 
 class SecurityValidationError(ValueError):
@@ -113,6 +168,125 @@ class ScriptValidator:
                 duration_seconds=duration,
                 output_summary=f"Test execution timed out after {self.settings.execution_timeout_seconds}s",
             )
+
+    def capture_failure_aria_snapshot(
+        self,
+        repo_dir: Path,
+        execution_result: ExecutionResult,
+        base_url: Optional[str] = None,
+    ) -> Optional[str]:
+        """Capture a compact ARIA snapshot after a failed test run."""
+        if not self.settings.capture_aria_snapshot_on_failure:
+            return None
+
+        from_artifact = self._read_playwright_error_context(repo_dir)
+        if from_artifact:
+            return self._truncate_snapshot(from_artifact)
+
+        target_url = self._resolve_failure_url(execution_result.output_summary, base_url)
+        if not target_url:
+            return None
+
+        probed = self._probe_live_aria_snapshot(repo_dir, target_url)
+        return self._truncate_snapshot(probed) if probed else None
+
+    def _read_playwright_error_context(self, repo_dir: Path) -> Optional[str]:
+        candidates: List[Path] = []
+        report_path = repo_dir / "reports" / "json" / "results.json"
+        if report_path.exists():
+            try:
+                data = json.loads(report_path.read_text(encoding="utf-8"))
+                candidates.extend(self._collect_error_context_paths(data, repo_dir))
+            except (OSError, json.JSONDecodeError):
+                pass
+
+        test_results_dir = repo_dir / "test-results"
+        if test_results_dir.exists():
+            candidates.extend(sorted(test_results_dir.rglob("error-context.md")))
+
+        seen: set[Path] = set()
+        for path in candidates:
+            resolved = path.resolve()
+            if resolved in seen or not resolved.is_file():
+                continue
+            seen.add(resolved)
+            try:
+                content = resolved.read_text(encoding="utf-8").strip()
+            except OSError:
+                continue
+            if content:
+                return content
+        return None
+
+    def _collect_error_context_paths(self, node: Any, repo_dir: Path) -> List[Path]:
+        paths: List[Path] = []
+        if isinstance(node, dict):
+            if node.get("name") == "error-context" and isinstance(node.get("path"), str):
+                raw_path = Path(node["path"])
+                paths.append(raw_path if raw_path.is_absolute() else repo_dir / raw_path)
+            for value in node.values():
+                paths.extend(self._collect_error_context_paths(value, repo_dir))
+        elif isinstance(node, list):
+            for item in node:
+                paths.extend(self._collect_error_context_paths(item, repo_dir))
+        return paths
+
+    def _resolve_failure_url(
+        self,
+        output_summary: str,
+        base_url: Optional[str],
+    ) -> Optional[str]:
+        candidates = [
+            match.rstrip(".,;:)]")
+            for match in _URL_RE.findall(output_summary or "")
+        ]
+        if base_url:
+            base_prefix = base_url.rstrip("/")
+            for url in candidates:
+                if url.startswith(base_prefix):
+                    return url
+        for url in candidates:
+            if "playwright.dev" not in url:
+                return url
+        return base_url
+
+    def _probe_live_aria_snapshot(self, repo_dir: Path, target_url: str) -> Optional[str]:
+        if not (
+            (repo_dir / "node_modules" / "playwright").exists()
+            or (repo_dir / "node_modules" / "@playwright" / "test").exists()
+        ):
+            return None
+
+        try:
+            proc = subprocess.run(
+                [
+                    "node",
+                    "-e",
+                    _ARIA_PROBE_SCRIPT,
+                    target_url,
+                    str(self.settings.aria_snapshot_max_chars),
+                ],
+                cwd=str(repo_dir),
+                capture_output=True,
+                text=True,
+                timeout=self.settings.aria_snapshot_timeout_seconds,
+                check=False,
+            )
+            if proc.returncode != 0:
+                logger.debug("ARIA snapshot probe failed: %s", proc.stderr.strip()[:300])
+                return None
+            output = proc.stdout.strip()
+            return output or None
+        except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+            logger.debug("ARIA snapshot probe unavailable: %s", exc)
+            return None
+
+    def _truncate_snapshot(self, text: str) -> str:
+        compact = re.sub(r"\n{3,}", "\n\n", text.strip())
+        limit = self.settings.aria_snapshot_max_chars
+        if len(compact) <= limit:
+            return compact
+        return compact[:limit].rstrip() + "\n... [truncated]"
 
     def _default_command(self, framework: str) -> str:
         if framework.lower() == "playwright":

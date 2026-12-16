@@ -82,10 +82,24 @@ class JobOrchestrator:
             while not execution_result.passed and retries_used < self.settings.max_retries:
                 retries_used += 1
                 logger.info("Job %s retrying Codex fix (%d/%d)", job_id, retries_used, self.settings.max_retries)
+                raw_snapshot = self.script_validator.capture_failure_aria_snapshot(
+                    repo_dir=repo_dir,
+                    execution_result=execution_result,
+                    base_url=base_url,
+                )
+                aria_snapshot = (
+                    raw_snapshot.strip()
+                    if isinstance(raw_snapshot, str) and raw_snapshot.strip()
+                    else None
+                )
+                if aria_snapshot:
+                    execution_result.aria_snapshot = aria_snapshot
+
                 codex_res = self.codex_adapter.run_codex(
                     repo_dir,
                     request,
                     failure_context=execution_result.output_summary,
+                    aria_snapshot=aria_snapshot,
                 )
                 total_tokens = merge_token_usage(total_tokens, codex_res.token_usage)
 

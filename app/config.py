@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     max_retries: int = Field(default=2, ge=0, le=5)
 
     execution_timeout_seconds: int = Field(default=180, ge=10, le=1800)
+    capture_aria_snapshot_on_failure: bool = True
+    aria_snapshot_max_chars: int = Field(default=3500, ge=500, le=12000)
+    aria_snapshot_timeout_seconds: int = Field(default=20, ge=5, le=120)
     allowed_repos: str = ""
     authorized_branch_prefixes: str = ""
     restricted_path_prefixes: str = ".git/,.github/,node_modules/,.env"

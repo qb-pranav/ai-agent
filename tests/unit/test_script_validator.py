@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.api.schemas import GeneratedFileInfo
+from app.api.schemas import ExecutionResult, GeneratedFileInfo
 from app.config import Settings
 from app.services.script_validator import ScriptValidator, SecurityValidationError
 
@@ -45,4 +45,82 @@ def test_run_tests_parses_playwright_json_report(test_settings: Settings, tmp_pa
     assert result.total_tests == 5
     assert result.passed_tests == 5
     assert result.failed_tests == 0
+
+
+def test_capture_failure_aria_snapshot_reads_and_truncates_error_context(
+    test_settings: Settings,
+    tmp_path: Path,
+) -> None:
+    limited_settings = test_settings.model_copy(update={"aria_snapshot_max_chars": 500})
+    validator = ScriptValidator(limited_settings)
+
+    error_ctx_dir = tmp_path / "test-results" / "login-chromium"
+    error_ctx_dir.mkdir(parents=True)
+    long_snapshot = "- heading \"Login\"\n" + ("- button \"Submit\"\n" * 60)
+    (error_ctx_dir / "error-context.md").write_text(long_snapshot, encoding="utf-8")
+
+    failed_result = ExecutionResult(
+        passed=False,
+        exit_code=1,
+        command="npx playwright test",
+        output_summary="Locator timeout",
+    )
+    captured = validator.capture_failure_aria_snapshot(tmp_path, failed_result)
+
+    assert captured is not None
+    assert captured.startswith('- heading "Login"')
+    assert captured.endswith("... [truncated]")
+    assert len(captured) <= 520
+
+
+def test_capture_failure_aria_snapshot_probes_url_when_no_error_context(
+    test_settings: Settings,
+    tmp_path: Path,
+) -> None:
+    validator = ScriptValidator(test_settings)
+    (tmp_path / "node_modules" / "@playwright" / "test").mkdir(parents=True)
+
+    failed_result = ExecutionResult(
+        passed=False,
+        exit_code=1,
+        command="npx playwright test",
+        output_summary='Timed out waiting for locator on https://example.com/dashboard',
+    )
+    mock_proc = MagicMock(
+        returncode=0,
+        stdout='- link "PIM"\n- heading "Dashboard"\n',
+        stderr="",
+    )
+    with patch("app.services.script_validator.subprocess.run", return_value=mock_proc) as run_mock:
+        captured = validator.capture_failure_aria_snapshot(
+            tmp_path,
+            failed_result,
+            base_url="https://example.com",
+        )
+
+    assert captured == '- link "PIM"\n- heading "Dashboard"'
+    cmd = run_mock.call_args[0][0]
+    assert cmd[0] == "node"
+    assert cmd[3] == "https://example.com/dashboard"
+
+
+def test_capture_failure_aria_snapshot_returns_none_when_disabled(
+    test_settings: Settings,
+    tmp_path: Path,
+) -> None:
+    disabled_settings = test_settings.model_copy(
+        update={"capture_aria_snapshot_on_failure": False}
+    )
+    validator = ScriptValidator(disabled_settings)
+    error_ctx_dir = tmp_path / "test-results"
+    error_ctx_dir.mkdir()
+    (error_ctx_dir / "error-context.md").write_text('- button "Login"', encoding="utf-8")
+
+    failed_result = ExecutionResult(
+        passed=False,
+        exit_code=1,
+        command="npx playwright test",
+        output_summary="Failed",
+    )
+    assert validator.capture_failure_aria_snapshot(tmp_path, failed_result) is None
 
