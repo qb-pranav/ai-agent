@@ -1,6 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -28,9 +28,16 @@ class Settings(BaseSettings):
     workspace_root: Path = Path("./workspaces")
     cleanup_workspace: bool = True
 
+    agent_provider: Literal["codex", "gemini"] = "codex"
+
     codex_bin: str = "codex"
     codex_model: str = "gpt-6-luna"
     codex_timeout_seconds: int = Field(default=300, ge=10, le=3600)
+
+    gemini_bin: str = "gemini"
+    gemini_model: str = "gemini-2.5-flash"
+    gemini_timeout_seconds: int = Field(default=300, ge=10, le=3600)
+
     max_retries: int = Field(default=2, ge=0, le=5)
 
     execution_timeout_seconds: int = Field(default=180, ge=10, le=1800)
@@ -45,6 +52,13 @@ class Settings(BaseSettings):
 
     worker_poll_interval_seconds: float = Field(default=1.0, ge=0.1, le=60.0)
     enable_in_process_worker: bool = True
+
+    @property
+    def active_model(self) -> str:
+        """Model name corresponding to the configured agent provider."""
+        if self.agent_provider == "gemini":
+            return self.gemini_model
+        return self.codex_model
 
     @property
     def allowed_repo_list(self) -> List[str]:

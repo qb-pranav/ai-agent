@@ -11,7 +11,8 @@ from app.api.schemas import (
 )
 from app.config import Settings
 from app.db.repository import JobRepository
-from app.services.codex_adapter import CodexResponse
+from app.services.codex_adapter import CodexAdapter, CodexResponse
+from app.services.gemini_adapter import GeminiAdapter
 from app.services.orchestrator import JobOrchestrator
 
 
@@ -89,4 +90,16 @@ def test_orchestrator_retries_once_and_completes_with_push(
     assert stored.git_result.commit_id == "deadbeef"
     assert stored.git_result.push_status == "pushed"
     git_manager.cleanup_workspace.assert_called_once_with(job.job_id)
+
+
+def test_orchestrator_selects_adapter_from_agent_provider(
+    test_settings: Settings,
+    repository: JobRepository,
+) -> None:
+    codex_orch = JobOrchestrator(settings=test_settings, repository=repository)
+    assert isinstance(codex_orch.codex_adapter, CodexAdapter)
+
+    gemini_settings = test_settings.model_copy(update={"agent_provider": "gemini"})
+    gemini_orch = JobOrchestrator(settings=gemini_settings, repository=repository)
+    assert isinstance(gemini_orch.codex_adapter, GeminiAdapter)
 

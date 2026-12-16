@@ -1,27 +1,21 @@
 import json
-import os
-import re
 import subprocess
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.api.schemas import JobCreateRequest, TokenUsage
 from app.config import Settings
+from app.services.agent_base import (
+    CodexResponse,
+    build_cli_env,
+    build_response_from_text,
+    build_scripting_prompt,
+    extract_structured_json,
+)
 
 
 class CodexExecutionError(RuntimeError):
     """Raised when Codex CLI fails or times out."""
-
-
-@dataclass
-class CodexResponse:
-    action_taken: str
-    matched_scripts: List[str]
-    test_command: Optional[str]
-    summary: str
-    token_usage: TokenUsage
-    raw_events_count: int
 
 
 class CodexAdapter:
@@ -35,60 +29,7 @@ class CodexAdapter:
         request: JobCreateRequest,
         failure_context: Optional[str] = None,
     ) -> str:
-        requirements_json = json.dumps(
-            [
-                req.model_dump() if hasattr(req, "model_dump") else req
-                for req in request.test_requirements
-            ],
-            indent=2,
-        )
-        base_url_line = f"Base URL: {request.base_url}\n" if request.base_url else ""
-
-        prompt_parts = [
-            "You are an expert QA Automation Engineer working inside an existing test repository.",
-            f"Target framework: {request.framework}",
-            f"Target environment: {request.target_environment}",
-            base_url_line.strip(),
-            "",
-            "Test Requirements:",
-            requirements_json,
-            "",
-            "Scripting Instructions:",
-            request.scripting_instructions,
-            "",
-            "Mandatory Rules:",
-            "1. Inspect the existing automation framework, page objects, fixtures, and test files first.",
-            "2. Reuse existing test scripts if sufficient coverage already exists; otherwise generate or extend scripts following the repository's existing POM and coding conventions.",
-            "3. Do NOT run `git commit` or `git push`. Git operations are controlled externally.",
-            "4. Do NOT modify `.git/`, `.github/`, `node_modules/`, `.env`, or unrelated configuration files.",
-            "5. Correct scripting-related errors without modifying assertions to hide genuine application failures.",
-        ]
-
-        if failure_context:
-            prompt_parts.extend(
-                [
-                    "",
-                    "Previous Test Execution Failure Output:",
-                    failure_context[:4000],
-                    "",
-                    "Fix only scripting-related issues (selectors, waits, imports, syntax, or test setup). "
-                    "Do NOT weaken or alter assertions to mask real application bugs.",
-                ]
-            )
-
-        prompt_parts.extend(
-            [
-                "",
-                "At the very end of your response, output a single JSON object inside a ```json code block with this exact schema:",
-                '{',
-                '  "action_taken": "reused" | "generated" | "extended",',
-                '  "matched_scripts": ["relative/path/to/spec.ts"],',
-                '  "test_command": "npx playwright test ...",',
-                '  "summary": "Brief summary of what was reused, generated, or fixed."',
-                '}',
-            ]
-        )
-        return "\n".join(part for part in prompt_parts if part is not None)
+        return build_scripting_prompt(request, failure_context=failure_context)
 
     def run_codex(
         self,
@@ -112,14 +53,7 @@ class CodexAdapter:
             str(workspace),
             prompt,
         ]
-
-        env = os.environ.copy()
-        codex_path = Path(self.settings.codex_bin)
-        if codex_path.is_absolute():
-            bin_dir = str(codex_path.parent)
-            existing_path = env.get("PATH", "")
-            if bin_dir not in existing_path.split(os.pathsep):
-                env["PATH"] = f"{bin_dir}{os.pathsep}{existing_path}" if existing_path else bin_dir
+        env = build_cli_env(self.settings.codex_bin)
 
         try:
             proc = subprocess.run(
@@ -189,26 +123,11 @@ class CodexAdapter:
                 raise CodexExecutionError(message)
 
         final_text = agent_messages[-1] if agent_messages else stdout.strip()
-        structured = self._extract_structured_json(final_text)
-
-        return CodexResponse(
-            action_taken=str(structured.get("action_taken", "generated")),
-            matched_scripts=[str(p) for p in structured.get("matched_scripts", [])],
-            test_command=structured.get("test_command"),
-            summary=str(structured.get("summary", final_text[:500])),
+        return build_response_from_text(
+            final_text=final_text,
             token_usage=token_usage,
             raw_events_count=events_count,
         )
 
     def _extract_structured_json(self, text: str) -> Dict[str, Any]:
-        fenced = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL)
-        candidates = list(reversed(fenced)) + [text.strip()]
-        for candidate in candidates:
-            try:
-                parsed = json.loads(candidate)
-                if isinstance(parsed, dict):
-                    return parsed
-            except json.JSONDecodeError:
-                continue
-        return {}
-
+        return extract_structured_json(text)

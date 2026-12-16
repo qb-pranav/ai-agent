@@ -104,3 +104,33 @@ def test_submit_job_rejects_disallowed_repo_and_unknown_job_404(
         not_found = client.get("/api/v1/jobs/nonexistent-id")
         assert not_found.status_code == 404
 
+
+def test_health_and_job_use_gemini_model_when_provider_is_gemini(
+    test_settings: Settings,
+) -> None:
+    gemini_settings = test_settings.model_copy(
+        update={"agent_provider": "gemini", "gemini_model": "gemini-2.5-flash"}
+    )
+    app = create_app(gemini_settings)
+    app.dependency_overrides[get_settings] = lambda: gemini_settings
+
+    with TestClient(app) as client:
+        health = client.get("/health")
+        assert health.status_code == 200
+        assert health.json()["model"] == "gemini-2.5-flash"
+
+        payload = {
+            "repo_url": "https://github.com/org/sample-automation.git",
+            "branch": "qa/gemini-check",
+            "target_environment": "https://www.saucedemo.com",
+            "test_requirements": ["Test login"],
+            "scripting_instructions": "Follow POM",
+        }
+        accepted = client.post("/api/v1/jobs", json=payload)
+        assert accepted.status_code == 202
+        job_id = accepted.json()["job_id"]
+
+        polled = client.get(f"/api/v1/jobs/{job_id}")
+        assert polled.status_code == 200
+        assert polled.json()["model"] == "gemini-2.5-flash"
+

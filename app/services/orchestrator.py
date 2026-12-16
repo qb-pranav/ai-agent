@@ -1,5 +1,5 @@
 import logging
-from typing import Optional
+from typing import Optional, Union
 
 from app.api.schemas import (
     ExecutionResult,
@@ -12,28 +12,37 @@ from app.api.schemas import (
 from app.config import Settings
 from app.db.repository import JobRepository
 from app.services.codex_adapter import CodexAdapter
+from app.services.gemini_adapter import GeminiAdapter
 from app.services.git_manager import GitManager
 from app.services.reporting import merge_token_usage
 from app.services.script_validator import ScriptValidator
 
 logger = logging.getLogger(__name__)
 
+AgentAdapter = Union[CodexAdapter, GeminiAdapter]
+
+
+def build_agent_adapter(settings: Settings) -> AgentAdapter:
+    if settings.agent_provider == "gemini":
+        return GeminiAdapter(settings)
+    return CodexAdapter(settings)
+
 
 class JobOrchestrator:
-    """Coordinates workspace setup, Codex execution, validation, test runs, and Git push."""
+    """Coordinates workspace setup, AI CLI execution, validation, test runs, and Git push."""
 
     def __init__(
         self,
         settings: Settings,
         repository: JobRepository,
         git_manager: Optional[GitManager] = None,
-        codex_adapter: Optional[CodexAdapter] = None,
+        codex_adapter: Optional[AgentAdapter] = None,
         script_validator: Optional[ScriptValidator] = None,
     ) -> None:
         self.settings = settings
         self.repository = repository
         self.git_manager = git_manager or GitManager(settings)
-        self.codex_adapter = codex_adapter or CodexAdapter(settings)
+        self.codex_adapter = codex_adapter or build_agent_adapter(settings)
         self.script_validator = script_validator or ScriptValidator(settings)
 
     def execute_job(self, job_id: str, request: JobCreateRequest) -> None:

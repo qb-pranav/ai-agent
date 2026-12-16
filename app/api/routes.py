@@ -33,7 +33,7 @@ def health_check(
         status="ok",
         service=settings.app_name,
         database="ok",
-        model=settings.codex_model,
+        model=settings.active_model,
     )
 
 
@@ -59,7 +59,7 @@ def submit_job(
         ) from exc
 
     job_id = uuid.uuid4().hex
-    created = repository.create_job(job_id=job_id, model=settings.codex_model, payload=payload)
+    created = repository.create_job(job_id=job_id, model=settings.active_model, payload=payload)
     return JobAcceptedResponse(
         job_id=created.job_id,
         status=created.status,

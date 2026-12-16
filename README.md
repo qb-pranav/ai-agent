@@ -19,8 +19,10 @@ scripting-agent/
 │   ├── db/
 │   │   └── repository.py            # Thread-safe SQLite persistence (WAL mode)
 │   ├── services/
+│   │   ├── agent_base.py            # Shared prompt builder, JSON extraction & PATH helpers
 │   │   ├── git_manager.py           # Allowlist validation, isolated clone, Python commit/push
 │   │   ├── codex_adapter.py         # Non-interactive `codex exec --json` & JSONL parser
+│   │   ├── gemini_adapter.py        # Non-interactive `gemini --yolo --output-format json` adapter
 │   │   ├── script_validator.py      # Path/extension policy checks & test execution
 │   │   ├── reporting.py             # Token usage aggregation
 │   │   └── orchestrator.py          # End-to-end job orchestration & bounded retries
@@ -75,7 +77,9 @@ scripting-agent/
    ```
 
    Key settings in `.env`:
-   - `CODEX_MODEL=gpt-6-luna` (default)
+   - `AGENT_PROVIDER=codex` — `codex` (default) or `gemini`
+   - `CODEX_MODEL=gpt-6-luna` (default when `AGENT_PROVIDER=codex`)
+   - `GEMINI_MODEL=gemini-2.5-flash` (default when `AGENT_PROVIDER=gemini`)
    - `ALLOWED_REPOS` — comma-separated URL prefixes or exact URLs
    - `AUTHORIZED_BRANCH_PREFIXES` — comma-separated allowed branch prefixes (e.g. `qa/,feature/`)
    - `GIT_TOKEN` — optional PAT for HTTPS push/clone (injected via temporary `GIT_ASKPASS`, never logged)
