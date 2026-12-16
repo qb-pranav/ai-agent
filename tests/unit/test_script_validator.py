@@ -124,3 +124,18 @@ def test_capture_failure_aria_snapshot_returns_none_when_disabled(
     )
     assert validator.capture_failure_aria_snapshot(tmp_path, failed_result) is None
 
+
+def test_extract_selectors_map_extracts_playwright_locators(test_settings: Settings) -> None:
+    validator = ScriptValidator(test_settings)
+    code = (
+        "const { test } = require('@playwright/test');\n"
+        "// await page.locator('#ignored-comment').click();\n"
+        "await page.getByRole('textbox', { name: 'Username' }).fill('Admin');\n"
+        "await page.getByRole('button', { name: 'Login' }).click();\n"
+    )
+    selectors = validator.extract_selectors_map(code)
+    assert selectors == {
+        "line_3": "getByRole('textbox', { name: 'Username' })",
+        "line_4": "getByRole('button', { name: 'Login' })",
+    }
+

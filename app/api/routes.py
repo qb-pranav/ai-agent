@@ -9,7 +9,6 @@ from app.api.schemas import (
 )
 from app.config import Settings, get_settings
 from app.db.repository import JobRepository
-from app.services.git_manager import GitManager, GitValidationError
 
 router = APIRouter()
 
@@ -48,20 +47,11 @@ def submit_job(
     settings: Settings = Depends(get_settings),
     repository: JobRepository = Depends(get_repository),
 ) -> JobAcceptedResponse:
-    git_manager = GitManager(settings)
-    try:
-        git_manager.validate_repository(payload.repo_url)
-        git_manager.validate_branch(payload.branch)
-    except GitValidationError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
-
     job_id = uuid.uuid4().hex
     created = repository.create_job(job_id=job_id, model=settings.active_model, payload=payload)
     return JobAcceptedResponse(
         job_id=created.job_id,
+        document_key=created.job_id,
         status=created.status,
         created_at=created.created_at,
     )
@@ -83,4 +73,3 @@ def get_job_status(
             detail=f"Job '{job_id}' not found",
         )
     return job
-

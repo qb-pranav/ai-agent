@@ -35,9 +35,24 @@ def build_scripting_prompt(
     )
     base_url_line = f"Base URL: {request.base_url}\n" if request.base_url else ""
 
+    language = request.target_language
+    default_file = (
+        "tests/test_generated.py"
+        if language == "python"
+        else "tests/generated_test.spec.ts"
+        if language == "typescript"
+        else "tests/generated_test.spec.js"
+    )
+    default_cmd = (
+        f"pytest {default_file}"
+        if language == "python"
+        else f"npx playwright test {default_file}"
+    )
+
     prompt_parts = [
-        "You are an expert QA Automation Engineer working inside an existing test repository.",
+        "You are an expert QA Automation Engineer generating a standalone executable test script.",
         f"Target framework: {request.framework}",
+        f"Target language: {language}",
         f"Target environment: {request.target_environment}",
         base_url_line.strip(),
         "",
@@ -48,11 +63,11 @@ def build_scripting_prompt(
         request.scripting_instructions,
         "",
         "Mandatory Rules:",
-        "1. Inspect the existing automation framework, page objects, fixtures, and test files first.",
-        "2. Reuse existing test scripts if sufficient coverage already exists; otherwise generate or extend scripts following the repository's existing POM and coding conventions.",
-        "3. Do NOT run `git commit` or `git push`. Git operations are controlled externally.",
-        "4. Do NOT modify `.git/`, `.github/`, `node_modules/`, `.env`, or unrelated configuration files.",
-        "5. Correct scripting-related errors without modifying assertions to hide genuine application failures.",
+        f"1. Write a clean standalone test file under `tests/` (for example `{default_file}`).",
+        "2. Do NOT modify `package.json`, `playwright.config.js`, `tsconfig.json`, `pytest.ini`, `node_modules/`, or `.env`.",
+        "3. Do NOT run `git` commands. Results are returned directly via API.",
+        "4. Use resilient locators (role, label, placeholder, text, testId) and explicit waits/assertions.",
+        "5. Fix scripting-related errors without weakening assertions to mask real application failures.",
     ]
 
     if failure_context:
@@ -83,10 +98,10 @@ def build_scripting_prompt(
             "",
             "At the very end of your response, output a single JSON object inside a ```json code block with this exact schema:",
             "{",
-            '  "action_taken": "reused" | "generated" | "extended",',
-            '  "matched_scripts": ["relative/path/to/spec.ts"],',
-            '  "test_command": "npx playwright test ...",',
-            '  "summary": "Brief summary of what was reused, generated, or fixed."',
+            '  "action_taken": "generated",',
+            f'  "matched_scripts": ["{default_file}"],',
+            f'  "test_command": "{default_cmd}",',
+            '  "summary": "Brief summary of the generated test script."',
             "}",
         ]
     )

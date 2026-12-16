@@ -9,7 +9,6 @@ from typing import Any, Dict, Iterator, Optional
 from app.api.schemas import (
     ExecutionResult,
     GeneratedFileInfo,
-    GitResult,
     JobCreateRequest,
     JobStatus,
     JobStatusResponse,
@@ -25,6 +24,14 @@ def _parse_dt(value: Optional[str]) -> Optional[datetime]:
     if not value:
         return None
     return datetime.fromisoformat(value)
+
+
+def _status_message(status: JobStatus) -> str:
+    if status == JobStatus.COMPLETED:
+        return "Completed"
+    if status == JobStatus.FAILED:
+        return "Error"
+    return "Processing"
 
 
 class JobRepository:
@@ -63,6 +70,8 @@ class JobRepository:
                     action_taken TEXT,
                     matched_scripts_json TEXT,
                     generated_files_json TEXT,
+                    generated_code TEXT,
+                    selectors_json TEXT,
                     execution_result_json TEXT,
                     git_result_json TEXT,
                     token_usage_json TEXT,
@@ -76,6 +85,14 @@ class JobRepository:
                 );
                 """
             )
+            existing_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(jobs);").fetchall()
+            }
+            if "generated_code" not in existing_cols:
+                conn.execute("ALTER TABLE jobs ADD COLUMN generated_code TEXT;")
+            if "selectors_json" not in existing_cols:
+                conn.execute("ALTER TABLE jobs ADD COLUMN selectors_json TEXT;")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_jobs_status_created ON jobs(status, created_at);"
             )
@@ -164,8 +181,9 @@ class JobRepository:
         action_taken: Optional[str] = None,
         matched_scripts: Optional[list[str]] = None,
         generated_files: Optional[list[GeneratedFileInfo]] = None,
+        generated_code: Optional[str] = None,
+        selectors: Optional[Dict[str, Any]] = None,
         execution_result: Optional[ExecutionResult] = None,
-        git_result: Optional[GitResult] = None,
         token_usage: Optional[TokenUsage] = None,
         retries_used: int = 0,
         error: Optional[str] = None,
@@ -180,8 +198,9 @@ class JobRepository:
                     action_taken = ?,
                     matched_scripts_json = ?,
                     generated_files_json = ?,
+                    generated_code = ?,
+                    selectors_json = ?,
                     execution_result_json = ?,
-                    git_result_json = ?,
                     token_usage_json = ?,
                     retries_used = ?,
                     error = ?,
@@ -195,8 +214,9 @@ class JobRepository:
                     action_taken,
                     json.dumps(matched_scripts or []),
                     json.dumps([item.model_dump() for item in (generated_files or [])]),
+                    generated_code,
+                    json.dumps(selectors or {}),
                     execution_result.model_dump_json() if execution_result else None,
-                    git_result.model_dump_json() if git_result else None,
                     token_usage.model_dump_json() if token_usage else None,
                     retries_used,
                     error,
@@ -208,6 +228,7 @@ class JobRepository:
             )
 
     def _row_to_response(self, row: sqlite3.Row) -> JobStatusResponse:
+        status = JobStatus(row["status"])
         matched_scripts = (
             json.loads(row["matched_scripts_json"]) if row["matched_scripts_json"] else []
         )
@@ -216,14 +237,10 @@ class JobRepository:
             if row["generated_files_json"]
             else []
         )
+        selectors = json.loads(row["selectors_json"]) if row["selectors_json"] else {}
         execution_result = (
             ExecutionResult.model_validate_json(row["execution_result_json"])
             if row["execution_result_json"]
-            else None
-        )
-        git_result = (
-            GitResult.model_validate_json(row["git_result_json"])
-            if row["git_result_json"]
             else None
         )
         token_usage = (
@@ -233,9 +250,18 @@ class JobRepository:
         )
         metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
 
+        generated_code = row["generated_code"]
+        if generated_code is None and generated_files:
+            generated_code = next(
+                (item.content for item in generated_files if item.content),
+                None,
+            )
+
         return JobStatusResponse(
             job_id=row["job_id"],
-            status=JobStatus(row["status"]),
+            document_key=row["job_id"],
+            status=status,
+            message=_status_message(status),
             created_at=_parse_dt(row["created_at"]),  # type: ignore[arg-type]
             updated_at=_parse_dt(row["updated_at"]),  # type: ignore[arg-type]
             started_at=_parse_dt(row["started_at"]),
@@ -243,12 +269,13 @@ class JobRepository:
             model=row["model"],
             action_taken=row["action_taken"],
             matched_scripts=matched_scripts,
+            data=generated_code,
+            code=generated_code,
+            selectors=selectors,
             generated_files=generated_files,
             execution_result=execution_result,
-            git_result=git_result,
             token_usage=token_usage,
             retries_used=row["retries_used"],
             error=row["error"],
             metadata=metadata,
         )
-

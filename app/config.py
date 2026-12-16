@@ -1,8 +1,8 @@
 from functools import lru_cache
 from pathlib import Path
-from typing import List, Literal, Optional
+from typing import List, Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -44,14 +44,8 @@ class Settings(BaseSettings):
     capture_aria_snapshot_on_failure: bool = True
     aria_snapshot_max_chars: int = Field(default=3500, ge=500, le=12000)
     aria_snapshot_timeout_seconds: int = Field(default=20, ge=5, le=120)
-    allowed_repos: str = ""
-    authorized_branch_prefixes: str = ""
     restricted_path_prefixes: str = ".git/,.github/,node_modules/,.env"
     allowed_modification_extensions: str = ".ts,.js,.py,.json,.md"
-
-    git_token: Optional[SecretStr] = None
-    git_author_name: str = "AI Scripting Agent"
-    git_author_email: str = "scripting-agent@example.com"
 
     worker_poll_interval_seconds: float = Field(default=1.0, ge=0.1, le=60.0)
     enable_in_process_worker: bool = True
@@ -62,14 +56,6 @@ class Settings(BaseSettings):
         if self.agent_provider == "gemini":
             return self.gemini_model
         return self.codex_model
-
-    @property
-    def allowed_repo_list(self) -> List[str]:
-        return _split_csv(self.allowed_repos)
-
-    @property
-    def authorized_branch_prefix_list(self) -> List[str]:
-        return _split_csv(self.authorized_branch_prefixes)
 
     @property
     def restricted_path_prefix_list(self) -> List[str]:

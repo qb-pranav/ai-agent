@@ -1,10 +1,9 @@
 import logging
-from typing import Optional, Union
+from typing import Dict, Optional, Union
 
 from app.api.schemas import (
     ExecutionResult,
     GeneratedFileInfo,
-    GitResult,
     JobCreateRequest,
     JobStatus,
     TokenUsage,
@@ -13,9 +12,9 @@ from app.config import Settings
 from app.db.repository import JobRepository
 from app.services.codex_adapter import CodexAdapter
 from app.services.gemini_adapter import GeminiAdapter
-from app.services.git_manager import GitManager
 from app.services.reporting import merge_token_usage
 from app.services.script_validator import ScriptValidator
+from app.services.workspace_manager import WorkspaceManager
 
 logger = logging.getLogger(__name__)
 
@@ -29,19 +28,19 @@ def build_agent_adapter(settings: Settings) -> AgentAdapter:
 
 
 class JobOrchestrator:
-    """Coordinates workspace setup, AI CLI execution, validation, test runs, and Git push."""
+    """Coordinates standalone workspace setup, AI CLI execution, validation, and test runs."""
 
     def __init__(
         self,
         settings: Settings,
         repository: JobRepository,
-        git_manager: Optional[GitManager] = None,
+        workspace_manager: Optional[WorkspaceManager] = None,
         codex_adapter: Optional[AgentAdapter] = None,
         script_validator: Optional[ScriptValidator] = None,
     ) -> None:
         self.settings = settings
         self.repository = repository
-        self.git_manager = git_manager or GitManager(settings)
+        self.workspace_manager = workspace_manager or WorkspaceManager(settings)
         self.codex_adapter = codex_adapter or build_agent_adapter(settings)
         self.script_validator = script_validator or ScriptValidator(settings)
 
@@ -50,40 +49,46 @@ class JobOrchestrator:
         retries_used = 0
         changed_files: list[GeneratedFileInfo] = []
         execution_result: Optional[ExecutionResult] = None
-        git_result: Optional[GitResult] = None
+        generated_code: Optional[str] = None
+        selectors: Dict[str, str] = {}
 
         try:
-            repo_dir = self.git_manager.prepare_workspace(
+            workspace_dir = self.workspace_manager.prepare_workspace(
                 job_id=job_id,
-                repo_url=request.repo_url,
-                branch=request.branch,
+                language=request.target_language,
             )
+            before_snapshot = self.workspace_manager.snapshot_files(workspace_dir)
 
-            codex_res = self.codex_adapter.run_codex(repo_dir, request)
+            codex_res = self.codex_adapter.run_codex(workspace_dir, request)
             total_tokens = merge_token_usage(total_tokens, codex_res.token_usage)
 
-            changed_files = self.git_manager.get_changed_files(repo_dir)
+            changed_files = self.workspace_manager.collect_generated_files(
+                workspace_dir, before_snapshot
+            )
             self.script_validator.validate_changed_files(changed_files)
+            generated_code = self._select_primary_code(changed_files, codex_res.matched_scripts)
+            selectors = self._safe_extract_selectors(generated_code)
 
             test_command = request.test_command or codex_res.test_command
+            run_framework = "pytest" if request.target_language == "python" else request.framework
             base_url = request.base_url or (
                 request.target_environment
-                if request.target_environment.startswith(("http://", "https://"))
+                if request.target_environment and request.target_environment.startswith(("http://", "https://"))
                 else None
             )
 
             execution_result = self.script_validator.run_tests(
-                repo_dir=repo_dir,
+                repo_dir=workspace_dir,
                 command=test_command,
-                framework=request.framework,
+                framework=run_framework,
                 base_url=base_url,
             )
 
             while not execution_result.passed and retries_used < self.settings.max_retries:
                 retries_used += 1
-                logger.info("Job %s retrying Codex fix (%d/%d)", job_id, retries_used, self.settings.max_retries)
+                logger.info("Job %s retrying AI fix (%d/%d)", job_id, retries_used, self.settings.max_retries)
                 raw_snapshot = self.script_validator.capture_failure_aria_snapshot(
-                    repo_dir=repo_dir,
+                    repo_dir=workspace_dir,
                     execution_result=execution_result,
                     base_url=base_url,
                 )
@@ -96,55 +101,35 @@ class JobOrchestrator:
                     execution_result.aria_snapshot = aria_snapshot
 
                 codex_res = self.codex_adapter.run_codex(
-                    repo_dir,
+                    workspace_dir,
                     request,
                     failure_context=execution_result.output_summary,
                     aria_snapshot=aria_snapshot,
                 )
                 total_tokens = merge_token_usage(total_tokens, codex_res.token_usage)
 
-                changed_files = self.git_manager.get_changed_files(repo_dir)
+                changed_files = self.workspace_manager.collect_generated_files(
+                    workspace_dir, before_snapshot
+                )
                 self.script_validator.validate_changed_files(changed_files)
+                generated_code = self._select_primary_code(changed_files, codex_res.matched_scripts)
+                selectors = self._safe_extract_selectors(generated_code)
 
                 test_command = request.test_command or codex_res.test_command or test_command
                 execution_result = self.script_validator.run_tests(
-                    repo_dir=repo_dir,
+                    repo_dir=workspace_dir,
                     command=test_command,
-                    framework=request.framework,
+                    framework=run_framework,
                     base_url=base_url,
                 )
 
-            if not execution_result.passed:
-                self.repository.complete_job(
-                    job_id,
-                    status=JobStatus.FAILED,
-                    action_taken=codex_res.action_taken,
-                    matched_scripts=codex_res.matched_scripts,
-                    generated_files=changed_files,
-                    execution_result=execution_result,
-                    git_result=GitResult(branch=request.branch, push_status="not_pushed"),
-                    token_usage=total_tokens,
-                    retries_used=retries_used,
-                    error=f"Tests failed with exit code {execution_result.exit_code}",
-                    metadata={"codex_summary": codex_res.summary},
-                )
-                return
-
-            commit_message = f"chore(qa): {codex_res.action_taken} automation scripts for job {job_id}"
-            git_result = self.git_manager.commit_and_push(
-                repo_dir=repo_dir,
-                branch=request.branch,
-                commit_message=commit_message,
-                files=changed_files,
-            )
-
             final_status = (
-                JobStatus.FAILED if git_result.push_status == "failed" else JobStatus.COMPLETED
+                JobStatus.COMPLETED if execution_result.passed else JobStatus.FAILED
             )
             error_msg = (
-                "Git push failed after successful test execution"
-                if git_result.push_status == "failed"
-                else None
+                None
+                if execution_result.passed
+                else f"Tests failed with exit code {execution_result.exit_code}"
             )
 
             self.repository.complete_job(
@@ -153,8 +138,9 @@ class JobOrchestrator:
                 action_taken=codex_res.action_taken,
                 matched_scripts=codex_res.matched_scripts,
                 generated_files=changed_files,
+                generated_code=generated_code,
+                selectors=selectors,
                 execution_result=execution_result,
-                git_result=git_result,
                 token_usage=total_tokens,
                 retries_used=retries_used,
                 error=error_msg,
@@ -166,12 +152,32 @@ class JobOrchestrator:
                 job_id,
                 status=JobStatus.FAILED,
                 generated_files=changed_files,
+                generated_code=generated_code,
+                selectors=selectors,
                 execution_result=execution_result,
-                git_result=git_result,
                 token_usage=total_tokens,
                 retries_used=retries_used,
                 error=str(exc),
             )
         finally:
-            self.git_manager.cleanup_workspace(job_id)
+            self.workspace_manager.cleanup_workspace(job_id)
 
+    def _select_primary_code(
+        self,
+        files: list[GeneratedFileInfo],
+        matched_scripts: list[str],
+    ) -> Optional[str]:
+        by_path = {item.path: item.content for item in files if item.content}
+        for path in matched_scripts:
+            if path in by_path:
+                return by_path[path]
+        for item in files:
+            if item.content and item.change_type != "deleted":
+                return item.content
+        return None
+
+    def _safe_extract_selectors(self, code: Optional[str]) -> Dict[str, str]:
+        if not code:
+            return {}
+        extracted = self.script_validator.extract_selectors_map(code)
+        return extracted if isinstance(extracted, dict) else {}

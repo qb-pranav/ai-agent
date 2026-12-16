@@ -6,7 +6,7 @@ import shlex
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 
 from app.api.schemas import ExecutionResult, GeneratedFileInfo
 from app.config import Settings
@@ -14,6 +14,11 @@ from app.config import Settings
 logger = logging.getLogger(__name__)
 
 _URL_RE = re.compile(r"https?://[^\s\"'<>`]+")
+_LOCATOR_EXPR_RE = re.compile(
+    r"(?:getBy(?:Role|Label|Placeholder|Text|TestId|Title|AltText)|"
+    r"get_by_(?:role|label|placeholder|text|test_id|title|alt_text)|"
+    r"locator|waitForSelector|wait_for_selector)\([^)\n]*\)"
+)
 
 _ARIA_PROBE_SCRIPT = """
 const targetUrl = process.argv[1];
@@ -288,8 +293,25 @@ class ScriptValidator:
             return compact
         return compact[:limit].rstrip() + "\n... [truncated]"
 
+    def extract_selectors_map(self, code: Optional[str]) -> Dict[str, str]:
+        """Extract Playwright locator expressions keyed by line number."""
+        if not code:
+            return {}
+        selectors: Dict[str, str] = {}
+        for line_no, line in enumerate(code.splitlines(), start=1):
+            stripped = line.strip()
+            if not stripped or stripped.startswith(("//", "#")):
+                continue
+            matches = _LOCATOR_EXPR_RE.findall(stripped)
+            if matches:
+                selectors[f"line_{line_no}"] = " | ".join(matches)
+        return selectors
+
     def _default_command(self, framework: str) -> str:
-        if framework.lower() == "playwright":
+        lower = framework.lower()
+        if lower in {"python", "pytest", "pytest-playwright"}:
+            return "pytest"
+        if lower == "playwright":
             return "npx playwright test"
         return "npm test"
 

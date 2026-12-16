@@ -4,7 +4,6 @@ from unittest.mock import MagicMock
 from app.api.schemas import (
     ExecutionResult,
     GeneratedFileInfo,
-    GitResult,
     JobCreateRequest,
     JobStatus,
     TokenUsage,
@@ -16,7 +15,7 @@ from app.services.gemini_adapter import GeminiAdapter
 from app.services.orchestrator import JobOrchestrator
 
 
-def test_orchestrator_retries_once_and_completes_with_push(
+def test_orchestrator_retries_with_aria_snapshot_and_stores_generated_code(
     test_settings: Settings,
     repository: JobRepository,
     sample_job_request: JobCreateRequest,
@@ -24,29 +23,35 @@ def test_orchestrator_retries_once_and_completes_with_push(
 ) -> None:
     job = repository.create_job("job-1", test_settings.codex_model, sample_job_request)
 
-    git_manager = MagicMock()
-    git_manager.prepare_workspace.return_value = tmp_path / "repo"
-    git_manager.get_changed_files.return_value = [
-        GeneratedFileInfo(path="tests/auth.spec.ts", change_type="modified")
-    ]
-    git_manager.commit_and_push.return_value = GitResult(
-        commit_id="deadbeef", push_status="pushed", branch=sample_job_request.branch
+    initial_script = "test('broken', async () => {});\n"
+    fixed_script = (
+        "test('fixed', async ({ page }) => {\n"
+        "  await page.getByRole('button', { name: 'Login' }).click();\n"
+        "});\n"
     )
+
+    workspace_manager = MagicMock()
+    workspace_manager.prepare_workspace.return_value = tmp_path / "ws"
+    workspace_manager.snapshot_files.return_value = {}
+    workspace_manager.collect_generated_files.side_effect = [
+        [GeneratedFileInfo(path="tests/auth.spec.js", change_type="created", content=initial_script)],
+        [GeneratedFileInfo(path="tests/auth.spec.js", change_type="created", content=fixed_script)],
+    ]
 
     codex_adapter = MagicMock()
     codex_adapter.run_codex.side_effect = [
         CodexResponse(
-            action_taken="extended",
-            matched_scripts=["tests/auth.spec.ts"],
-            test_command="npx playwright test tests/auth.spec.ts",
-            summary="Initial script update",
+            action_taken="generated",
+            matched_scripts=["tests/auth.spec.js"],
+            test_command="npx playwright test tests/auth.spec.js",
+            summary="Initial script",
             token_usage=TokenUsage(input_tokens=100, output_tokens=50, total_tokens=150),
             raw_events_count=2,
         ),
         CodexResponse(
-            action_taken="extended",
-            matched_scripts=["tests/auth.spec.ts"],
-            test_command="npx playwright test tests/auth.spec.ts",
+            action_taken="generated",
+            matched_scripts=["tests/auth.spec.js"],
+            test_command="npx playwright test tests/auth.spec.js",
             summary="Fixed selector wait",
             token_usage=TokenUsage(input_tokens=80, output_tokens=40, total_tokens=120),
             raw_events_count=2,
@@ -55,27 +60,30 @@ def test_orchestrator_retries_once_and_completes_with_push(
 
     validator = MagicMock()
     validator.capture_failure_aria_snapshot.return_value = '- link "PIM"\n- button "Login"'
+    validator.extract_selectors_map.return_value = {
+        "line_2": "getByRole('button', { name: 'Login' })"
+    }
     validator.run_tests.side_effect = [
         ExecutionResult(
             passed=False,
             exit_code=1,
-            command="npx playwright test tests/auth.spec.ts",
+            command="npx playwright test tests/auth.spec.js",
             output_summary="Locator timeout",
         ),
         ExecutionResult(
             passed=True,
             exit_code=0,
-            command="npx playwright test tests/auth.spec.ts",
-            total_tests=4,
-            passed_tests=4,
-            output_summary="4 passed",
+            command="npx playwright test tests/auth.spec.js",
+            total_tests=1,
+            passed_tests=1,
+            output_summary="1 passed",
         ),
     ]
 
     orchestrator = JobOrchestrator(
         settings=test_settings,
         repository=repository,
-        git_manager=git_manager,
+        workspace_manager=workspace_manager,
         codex_adapter=codex_adapter,
         script_validator=validator,
     )
@@ -84,13 +92,14 @@ def test_orchestrator_retries_once_and_completes_with_push(
     stored = repository.get_job(job.job_id)
     assert stored is not None
     assert stored.status == JobStatus.COMPLETED
+    assert stored.message == "Completed"
     assert stored.retries_used == 1
+    assert stored.data == fixed_script
+    assert stored.code == fixed_script
+    assert stored.selectors == {"line_2": "getByRole('button', { name: 'Login' })"}
     assert stored.token_usage is not None
     assert stored.token_usage.total_tokens == 270
-    assert stored.git_result is not None
-    assert stored.git_result.commit_id == "deadbeef"
-    assert stored.git_result.push_status == "pushed"
-    git_manager.cleanup_workspace.assert_called_once_with(job.job_id)
+    workspace_manager.cleanup_workspace.assert_called_once_with(job.job_id)
     validator.capture_failure_aria_snapshot.assert_called_once()
     retry_call = codex_adapter.run_codex.call_args_list[1]
     assert retry_call.kwargs["aria_snapshot"] == '- link "PIM"\n- button "Login"'
@@ -104,30 +113,29 @@ def test_orchestrator_skips_aria_snapshot_when_first_run_passes(
 ) -> None:
     job = repository.create_job("job-pass", test_settings.codex_model, sample_job_request)
 
-    git_manager = MagicMock()
-    git_manager.prepare_workspace.return_value = tmp_path / "repo"
-    git_manager.get_changed_files.return_value = [
-        GeneratedFileInfo(path="tests/auth.spec.ts", change_type="modified")
+    workspace_manager = MagicMock()
+    workspace_manager.prepare_workspace.return_value = tmp_path / "ws"
+    workspace_manager.snapshot_files.return_value = {}
+    workspace_manager.collect_generated_files.return_value = [
+        GeneratedFileInfo(path="tests/auth.spec.js", change_type="created", content="// ok\n")
     ]
-    git_manager.commit_and_push.return_value = GitResult(
-        commit_id="feed1234", push_status="pushed", branch=sample_job_request.branch
-    )
 
     codex_adapter = MagicMock()
     codex_adapter.run_codex.return_value = CodexResponse(
-        action_taken="reused",
-        matched_scripts=["tests/auth.spec.ts"],
-        test_command="npx playwright test tests/auth.spec.ts",
+        action_taken="generated",
+        matched_scripts=["tests/auth.spec.js"],
+        test_command="npx playwright test tests/auth.spec.js",
         summary="Passed first try",
         token_usage=TokenUsage(input_tokens=100, output_tokens=20, total_tokens=120),
         raw_events_count=1,
     )
 
     validator = MagicMock()
+    validator.extract_selectors_map.return_value = {}
     validator.run_tests.return_value = ExecutionResult(
         passed=True,
         exit_code=0,
-        command="npx playwright test tests/auth.spec.ts",
+        command="npx playwright test tests/auth.spec.js",
         total_tests=1,
         passed_tests=1,
     )
@@ -135,7 +143,7 @@ def test_orchestrator_skips_aria_snapshot_when_first_run_passes(
     orchestrator = JobOrchestrator(
         settings=test_settings,
         repository=repository,
-        git_manager=git_manager,
+        workspace_manager=workspace_manager,
         codex_adapter=codex_adapter,
         script_validator=validator,
     )
@@ -154,4 +162,3 @@ def test_orchestrator_selects_adapter_from_agent_provider(
     gemini_settings = test_settings.model_copy(update={"agent_provider": "gemini"})
     gemini_orch = JobOrchestrator(settings=gemini_settings, repository=repository)
     assert isinstance(gemini_orch.codex_adapter, GeminiAdapter)
-

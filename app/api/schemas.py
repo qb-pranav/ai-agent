@@ -1,8 +1,9 @@
+import json
 from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Optional, Union
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class JobStatus(str, Enum):
@@ -10,6 +11,35 @@ class JobStatus(str, Enum):
     RUNNING = "running"
     COMPLETED = "completed"
     FAILED = "failed"
+
+
+class GuidanceStep(BaseModel):
+    """Single step from a codegen-style guidance payload."""
+
+    step_number: int
+    step: str = Field(..., min_length=1)
+    expected_result: Optional[str] = Field(default=None)
+
+
+class CodegenJsonData(BaseModel):
+    """Structured `json_data` payload matching the codegen service contract."""
+
+    objective: str = Field(..., min_length=1)
+    web_url: str = Field(..., min_length=1)
+    guidance: List[GuidanceStep] = Field(..., min_length=1)
+    output_format: Optional[str] = Field(default="")
+    params: Dict[str, Any] = Field(default_factory=dict)
+    is_login_needed: bool = Field(default=False)
+    user_name: Optional[str] = Field(default=None)
+    password: Optional[str] = Field(default=None)
+
+    @field_validator("objective", "web_url")
+    @classmethod
+    def strip_required_text(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Field must not be blank")
+        return stripped
 
 
 class TestRequirement(BaseModel):
@@ -22,24 +52,43 @@ class TestRequirement(BaseModel):
     expected_result: Optional[str] = Field(default=None, description="Expected outcome")
 
 
-class JobCreateRequest(BaseModel):
-    """Request payload for POST /api/v1/jobs."""
+def _normalize_language(file_type_to_generate: Optional[str], framework: Optional[str]) -> str:
+    raw = str(file_type_to_generate or "").strip().lower()
+    if raw in {"py", "python"}:
+        return "python"
+    if raw in {"js", "javascript"}:
+        return "javascript"
+    if raw in {"ts", "typescript"}:
+        return "typescript"
+    fw = str(framework or "").strip().lower()
+    if "pytest" in fw or "python" in fw:
+        return "python"
+    return "javascript"
 
-    repo_url: str = Field(..., min_length=1, description="Git repository URL")
-    branch: str = Field(..., min_length=1, description="Authorized target Git branch")
-    target_environment: str = Field(
-        ...,
-        min_length=1,
-        description="Target environment name or URL (e.g. staging, https://www.saucedemo.com)",
+
+class JobCreateRequest(BaseModel):
+    """Request payload for POST /api/v1/jobs (supports both codegen JSON and direct requirements)."""
+
+    # Codegen-compatible input fields
+    file_type_to_generate: Optional[str] = Field(default="JS", description="JS | PY | javascript | python")
+    json_data: Optional[Union[CodegenJsonData, Dict[str, Any], str]] = Field(
+        default=None,
+        description="Codegen-compatible test specification payload",
+    )
+    genai_params: Optional[Dict[str, Any]] = Field(default=None)
+    org_id: Optional[str] = Field(default=None)
+
+    # Direct scripting input fields (optional when json_data is provided)
+    target_environment: Optional[str] = Field(
+        default=None,
+        description="Target environment URL (e.g. https://opensource-demo.orangehrmlive.com/)",
     )
     test_requirements: List[Union[TestRequirement, str]] = Field(
-        ...,
-        min_length=1,
-        description="One or more test requirements to validate, reuse, or generate",
+        default_factory=list,
+        description="One or more test requirements to generate",
     )
-    scripting_instructions: str = Field(
-        ...,
-        min_length=1,
+    scripting_instructions: Optional[str] = Field(
+        default=None,
         description="Additional instructions for test scripting and conventions",
     )
     framework: str = Field(default="playwright", description="Target automation framework")
@@ -49,13 +98,93 @@ class JobCreateRequest(BaseModel):
         description="Optional override for test execution command",
     )
 
-    @field_validator("repo_url", "branch", "target_environment", "scripting_instructions")
-    @classmethod
-    def strip_non_empty(cls, value: str) -> str:
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("Field must not be blank")
-        return stripped
+    @model_validator(mode="after")
+    def normalize_inputs(self) -> "JobCreateRequest":
+        parsed_json_data: Optional[CodegenJsonData] = None
+        if self.json_data is not None:
+            raw_json = self.json_data
+            if isinstance(raw_json, str):
+                try:
+                    raw_json = json.loads(raw_json)
+                except json.JSONDecodeError as exc:
+                    raise ValueError("json_data must be valid JSON") from exc
+            if isinstance(raw_json, CodegenJsonData):
+                parsed_json_data = raw_json
+            elif isinstance(raw_json, dict):
+                parsed_json_data = CodegenJsonData.model_validate(raw_json)
+            else:
+                raise ValueError("json_data must be a JSON object")
+            self.json_data = parsed_json_data
+
+            if not self.target_environment:
+                self.target_environment = parsed_json_data.web_url
+            if not self.base_url and parsed_json_data.web_url.startswith(("http://", "https://")):
+                self.base_url = parsed_json_data.web_url.rstrip("/")
+
+            if not self.test_requirements:
+                formatted_steps = [
+                    (
+                        f"Step {step.step_number}: {step.step}"
+                        + (f" (Expected: {step.expected_result})" if step.expected_result else "")
+                    )
+                    for step in parsed_json_data.guidance
+                ]
+                last_expected = next(
+                    (s.expected_result for s in reversed(parsed_json_data.guidance) if s.expected_result),
+                    None,
+                )
+                extra_desc_parts = [f"Target URL: {parsed_json_data.web_url}"]
+                if parsed_json_data.is_login_needed:
+                    extra_desc_parts.append(
+                        f"Login required (username={parsed_json_data.user_name or ''}, "
+                        f"password={parsed_json_data.password or ''})"
+                    )
+                if parsed_json_data.params:
+                    extra_desc_parts.append(f"Parameters: {json.dumps(parsed_json_data.params)}")
+                if parsed_json_data.output_format:
+                    extra_desc_parts.append(f"Output format context: {parsed_json_data.output_format}")
+
+                self.test_requirements = [
+                    TestRequirement(
+                        title=parsed_json_data.objective,
+                        description="\n".join(extra_desc_parts),
+                        steps=formatted_steps,
+                        expected_result=last_expected,
+                    )
+                ]
+
+        language = _normalize_language(self.file_type_to_generate, self.framework)
+        if not self.target_environment or not self.target_environment.strip():
+            raise ValueError("Either json_data.web_url or target_environment is required")
+        self.target_environment = self.target_environment.strip()
+
+        if not self.test_requirements:
+            raise ValueError("Either json_data.guidance or test_requirements is required")
+
+        if not self.scripting_instructions or not self.scripting_instructions.strip():
+            if language == "python":
+                self.scripting_instructions = (
+                    "Generate a clean standalone pytest-playwright Python test file under tests/ "
+                    "using resilient locators and explicit assertions."
+                )
+            elif language == "typescript":
+                self.scripting_instructions = (
+                    "Generate a clean standalone Playwright TypeScript (.spec.ts) test file under tests/ "
+                    "using resilient locators and explicit assertions."
+                )
+            else:
+                self.scripting_instructions = (
+                    "Generate a clean standalone Playwright JavaScript (.spec.js) test file under tests/ "
+                    "using resilient locators and explicit assertions."
+                )
+        else:
+            self.scripting_instructions = self.scripting_instructions.strip()
+
+        return self
+
+    @property
+    def target_language(self) -> str:
+        return _normalize_language(self.file_type_to_generate, self.framework)
 
 
 class TokenUsage(BaseModel):
@@ -68,6 +197,7 @@ class TokenUsage(BaseModel):
 class GeneratedFileInfo(BaseModel):
     path: str
     change_type: str  # created | modified | reused | deleted
+    content: Optional[str] = None
 
 
 class ExecutionResult(BaseModel):
@@ -83,22 +213,19 @@ class ExecutionResult(BaseModel):
     aria_snapshot: Optional[str] = None
 
 
-class GitResult(BaseModel):
-    commit_id: Optional[str] = None
-    push_status: str = "not_pushed"  # pushed | skipped_no_changes | failed | not_pushed
-    branch: str = ""
-
-
 class JobAcceptedResponse(BaseModel):
     job_id: str
+    document_key: str
     status: JobStatus
     created_at: datetime
-    message: str = "Scripting job accepted for asynchronous processing"
+    message: str = "Codegeneration has started"
 
 
 class JobStatusResponse(BaseModel):
     job_id: str
+    document_key: str
     status: JobStatus
+    message: str  # Processing | Completed | Error
     created_at: datetime
     updated_at: datetime
     started_at: Optional[datetime] = None
@@ -106,9 +233,11 @@ class JobStatusResponse(BaseModel):
     model: str
     action_taken: Optional[str] = None  # reused | generated | extended
     matched_scripts: List[str] = Field(default_factory=list)
+    data: Optional[str] = None
+    code: Optional[str] = None
+    selectors: Dict[str, Any] = Field(default_factory=dict)
     generated_files: List[GeneratedFileInfo] = Field(default_factory=list)
     execution_result: Optional[ExecutionResult] = None
-    git_result: Optional[GitResult] = None
     token_usage: Optional[TokenUsage] = None
     retries_used: int = 0
     error: Optional[str] = None
@@ -120,4 +249,3 @@ class HealthResponse(BaseModel):
     service: str
     database: str
     model: str
-
