@@ -92,7 +92,8 @@ def build_scripting_prompt(
                 "",
                 "Use the exact accessible roles, labels, and names from this ARIA snapshot when fixing selectors. "
                 "Prefer Playwright semantic/text-anchored locators (e.g. getByRole, getByLabel, getByText, or anchoring from visible text) "
-                "rather than guessing CSS wrapper class names, and click the visible toggle/label/control when a native input is visually hidden.",
+                "rather than guessing CSS wrapper class names, and click the visible toggle/label/control when a native input is visually hidden. "
+                "Note: Trailing '*' on required field labels in ARIA snapshots often comes from CSS ::after pseudo-elements — omit trailing '*' or avoid exact: true with '*' when matching DOM text.",
             ]
         )
 
