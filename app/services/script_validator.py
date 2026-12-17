@@ -321,13 +321,20 @@ class ScriptValidator:
         return keywords[:8]
 
     def _extract_snapshot_body(self, raw: str) -> str:
-        """Strip Playwright error-context markdown boilerplate and ephemeral ref IDs."""
-        fenced = re.search(
-            r"```(?:yaml)?\s*\n(.*?)\n```",
-            raw,
-            flags=re.DOTALL,
+        """Extract the `# Page snapshot` YAML ARIA tree from Playwright error-context.md."""
+        # Playwright error-context.md puts `# Error details` in an unlabeled fence
+        # before `# Page snapshot` (```yaml ... ```); prefer the YAML/Page snapshot fence.
+        section = raw.split("# Page snapshot", 1)[1] if "# Page snapshot" in raw else raw
+        yaml_blocks = re.findall(
+            r"```ya?ml\s*\n(.*?)\n```",
+            section,
+            flags=re.DOTALL | re.IGNORECASE,
         )
-        body = fenced.group(1) if fenced else raw
+        if yaml_blocks:
+            body = yaml_blocks[-1]
+        else:
+            any_blocks = re.findall(r"```\s*\n(.*?)\n```", section, flags=re.DOTALL)
+            body = any_blocks[-1] if any_blocks else section
         body = _ARIA_REF_RE.sub("", body)
         return body.strip()
 

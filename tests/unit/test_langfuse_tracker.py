@@ -52,14 +52,42 @@ def test_sanitize_request_input_masks_credentials_and_tokens() -> None:
     )
     sanitized = sanitize_request_input(
         req,
-        ["super-secret-pw", "Admin", "tok-999", "enc-tok-123"],
+        ["super-secret-pw", "tok-999", "enc-tok-123"],
     )
 
     assert "super-secret-pw" not in str(sanitized)
     assert "tok-999" not in str(sanitized)
     assert sanitized["params"]["api_token"] == "***"
     assert sanitized["params"]["env"] == "staging"
-    assert sanitized["steps"][0]["step"] == "Enter *** and ***"
+    assert sanitized["steps"][0]["step"] == "Enter Admin and ***"
+
+
+def test_langfuse_tracker_does_not_mask_ui_labels_matching_username(
+    test_settings: Settings,
+) -> None:
+    req = JobCreateRequest(
+        file_type_to_generate="JS",
+        json_data={
+            "objective": "Verify Admin sidebar navigation",
+            "web_url": "https://opensource-demo.orangehrmlive.com/",
+            "guidance": [
+                {
+                    "step_number": 0,
+                    "step": "Click Admin in left sidebar",
+                    "expected_result": "System Users heading is visible",
+                }
+            ],
+            "is_login_needed": True,
+            "user_name": "Admin",
+            "password": "secret123",
+        },
+    )
+    from app.services.langfuse_tracker import _extract_secrets
+
+    secrets = _extract_secrets(req)
+    assert secrets == ["secret123"]
+    sanitized = sanitize_request_input(req, secrets)
+    assert sanitized["steps"][0]["step"] == "Click Admin in left sidebar"
 
 
 def test_langfuse_tracker_noop_when_disabled(

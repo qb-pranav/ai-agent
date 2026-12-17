@@ -294,6 +294,7 @@ class JobOrchestrator:
                         "passed_tests": result.passed_tests,
                         "failed_tests": result.failed_tests,
                         "duration_seconds": result.duration_seconds,
+                        "output_summary": result.output_summary[-1500:] if result.output_summary else "",
                     },
                     level="DEFAULT" if result.passed else "WARNING",
                     status_message=None if result.passed else f"exit_code={result.exit_code}",

@@ -32,9 +32,8 @@ def _mask_recursive(data: Any) -> Any:
 def _extract_secrets(request: JobCreateRequest) -> List[str]:
     secrets: List[str] = []
     if isinstance(request.json_data, CodegenJsonData):
-        for candidate in (request.json_data.password, request.json_data.user_name):
-            if candidate and candidate.strip():
-                secrets.append(candidate.strip())
+        if request.json_data.password and request.json_data.password.strip():
+            secrets.append(request.json_data.password.strip())
         for key, value in request.json_data.params.items():
             if value is not None and str(value).strip() and _is_sensitive_key(str(key)):
                 secrets.append(str(value).strip())

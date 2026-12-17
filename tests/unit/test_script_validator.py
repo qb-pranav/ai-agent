@@ -218,3 +218,44 @@ def test_capture_failure_aria_snapshot_falls_back_to_main_landmark(
     assert 'heading "Checkout Overview"' in captured
     assert 'button "Place Order"' in captured
 
+
+def test_capture_failure_aria_snapshot_skips_error_details_fence_for_page_snapshot_yaml(
+    test_settings: Settings,
+    tmp_path: Path,
+) -> None:
+    validator = ScriptValidator(test_settings)
+    error_ctx_dir = tmp_path / "test-results" / "test-run"
+    error_ctx_dir.mkdir(parents=True)
+    (error_ctx_dir / "error-context.md").write_text(
+        (
+            "# Test info\n\n"
+            "- Name: TC-OHRM-021\n\n"
+            "# Error details\n\n"
+            "```\n"
+            "Error: locator.check: Test timeout of 60000ms exceeded.\n"
+            "```\n\n"
+            "# Page snapshot\n\n"
+            "```yaml\n"
+            "- main [ref=e10]:\n"
+            '  - heading "Leave List" [ref=e11]\n'
+            '  - text: Include Past Employees\n'
+            '  - checkbox [ref=e12]\n'
+            "```\n"
+        ),
+        encoding="utf-8",
+    )
+
+    failed_result = ExecutionResult(
+        passed=False,
+        exit_code=1,
+        command="npx playwright test",
+        output_summary="waiting for locator('.oxd-input-group').filter({ hasText: 'Include Past Employees' })",
+    )
+    captured = validator.capture_failure_aria_snapshot(tmp_path, failed_result)
+
+    assert captured is not None
+    assert "Error: locator.check" not in captured
+    assert 'heading "Leave List"' in captured
+    assert "Include Past Employees" in captured
+    assert "- checkbox" in captured
+
