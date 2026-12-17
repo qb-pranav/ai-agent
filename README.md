@@ -24,6 +24,7 @@ ai-agent/
 │   │   ├── codex_adapter.py         # Non-interactive `codex exec --json` & JSONL parser
 │   │   ├── gemini_adapter.py        # Non-interactive `gemini --yolo --output-format json` adapter
 │   │   ├── script_validator.py      # Policy checks, test runner, ARIA failure snapshot & selectors
+│   │   ├── langfuse_tracker.py      # Fail-safe Langfuse v5 tracing, usage, cost & score reporting
 │   │   ├── reporting.py             # Token usage aggregation
 │   │   └── orchestrator.py          # End-to-end job orchestration & bounded retries
 │   └── worker/
@@ -82,6 +83,7 @@ ai-agent/
    - `CODEX_MODEL=gpt-6-luna` (default when `AGENT_PROVIDER=codex`)
    - `GEMINI_MODEL=gemini-2.5-flash` (default when `AGENT_PROVIDER=gemini`)
    - `CAPTURE_ARIA_SNAPSHOT_ON_FAILURE=true` — captures a compact ARIA snapshot on failed test runs before retrying
+   - `LANGFUSE_ENABLED=false` — set `true` with `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANGFUSE_BASE_URL` to trace jobs, token usage, and test outcomes in Langfuse
    - `MAX_RETRIES=2` — bounded retries for scripting-related errors
 
 3. **Run the unit & integration test suite:**

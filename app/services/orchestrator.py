@@ -12,6 +12,7 @@ from app.config import Settings
 from app.db.repository import JobRepository
 from app.services.codex_adapter import CodexAdapter
 from app.services.gemini_adapter import GeminiAdapter
+from app.services.langfuse_tracker import LangfuseTracker
 from app.services.reporting import merge_token_usage
 from app.services.script_validator import ScriptValidator
 from app.services.workspace_manager import WorkspaceManager
@@ -37,12 +38,14 @@ class JobOrchestrator:
         workspace_manager: Optional[WorkspaceManager] = None,
         codex_adapter: Optional[AgentAdapter] = None,
         script_validator: Optional[ScriptValidator] = None,
+        langfuse_tracker: Optional[LangfuseTracker] = None,
     ) -> None:
         self.settings = settings
         self.repository = repository
         self.workspace_manager = workspace_manager or WorkspaceManager(settings)
         self.codex_adapter = codex_adapter or build_agent_adapter(settings)
         self.script_validator = script_validator or ScriptValidator(settings)
+        self.langfuse_tracker = langfuse_tracker or LangfuseTracker(settings)
 
     def execute_job(self, job_id: str, request: JobCreateRequest) -> None:
         total_tokens = TokenUsage()
@@ -52,115 +55,250 @@ class JobOrchestrator:
         generated_code: Optional[str] = None
         selectors: Dict[str, str] = {}
 
-        try:
-            workspace_dir = self.workspace_manager.prepare_workspace(
-                job_id=job_id,
-                language=request.target_language,
-            )
-            before_snapshot = self.workspace_manager.snapshot_files(workspace_dir)
+        with self.langfuse_tracker.trace_job(job_id, request) as root_span:
+            try:
+                with self.langfuse_tracker.observe_step(
+                    "workspace-setup",
+                    as_type="span",
+                    input_data={"job_id": job_id, "language": request.target_language},
+                ) as ws_span:
+                    workspace_dir = self.workspace_manager.prepare_workspace(
+                        job_id=job_id,
+                        language=request.target_language,
+                    )
+                    before_snapshot = self.workspace_manager.snapshot_files(workspace_dir)
+                    if ws_span is not None:
+                        ws_span.update(
+                            output={
+                                "workspace_dir": str(workspace_dir),
+                                "scaffolded_files": len(before_snapshot),
+                            }
+                        )
 
-            codex_res = self.codex_adapter.run_codex(workspace_dir, request)
-            total_tokens = merge_token_usage(total_tokens, codex_res.token_usage)
-
-            changed_files = self.workspace_manager.collect_generated_files(
-                workspace_dir, before_snapshot
-            )
-            self.script_validator.validate_changed_files(changed_files)
-            generated_code = self._select_primary_code(changed_files, codex_res.matched_scripts)
-            selectors = self._safe_extract_selectors(generated_code)
-
-            test_command = request.test_command or codex_res.test_command
-            run_framework = "pytest" if request.target_language == "python" else request.framework
-            base_url = request.base_url or (
-                request.target_environment
-                if request.target_environment and request.target_environment.startswith(("http://", "https://"))
-                else None
-            )
-
-            execution_result = self.script_validator.run_tests(
-                repo_dir=workspace_dir,
-                command=test_command,
-                framework=run_framework,
-                base_url=base_url,
-            )
-
-            while not execution_result.passed and retries_used < self.settings.max_retries:
-                retries_used += 1
-                logger.info("Job %s retrying AI fix (%d/%d)", job_id, retries_used, self.settings.max_retries)
-                raw_snapshot = self.script_validator.capture_failure_aria_snapshot(
-                    repo_dir=workspace_dir,
-                    execution_result=execution_result,
-                    base_url=base_url,
-                )
-                aria_snapshot = (
-                    raw_snapshot.strip()
-                    if isinstance(raw_snapshot, str) and raw_snapshot.strip()
-                    else None
-                )
-                if aria_snapshot:
-                    execution_result.aria_snapshot = aria_snapshot
-
-                codex_res = self.codex_adapter.run_codex(
-                    workspace_dir,
-                    request,
-                    failure_context=execution_result.output_summary,
-                    aria_snapshot=aria_snapshot,
-                )
+                with self.langfuse_tracker.observe_agent_attempt(
+                    attempt=1,
+                    provider=self.settings.agent_provider,
+                    model=self.settings.active_model,
+                    request=request,
+                ) as attempt_obs:
+                    codex_res = self.codex_adapter.run_codex(workspace_dir, request)
+                    attempt_obs.record_result(codex_res)
                 total_tokens = merge_token_usage(total_tokens, codex_res.token_usage)
 
-                changed_files = self.workspace_manager.collect_generated_files(
-                    workspace_dir, before_snapshot
+                changed_files, generated_code, selectors = self._validate_traced_files(
+                    workspace_dir=workspace_dir,
+                    before_snapshot=before_snapshot,
+                    matched_scripts=codex_res.matched_scripts,
+                    attempt=1,
                 )
-                self.script_validator.validate_changed_files(changed_files)
-                generated_code = self._select_primary_code(changed_files, codex_res.matched_scripts)
-                selectors = self._safe_extract_selectors(generated_code)
 
-                test_command = request.test_command or codex_res.test_command or test_command
-                execution_result = self.script_validator.run_tests(
-                    repo_dir=workspace_dir,
+                test_command = request.test_command or codex_res.test_command
+                run_framework = "pytest" if request.target_language == "python" else request.framework
+                base_url = request.base_url or (
+                    request.target_environment
+                    if request.target_environment and request.target_environment.startswith(("http://", "https://"))
+                    else None
+                )
+
+                execution_result = self._run_traced_tests(
+                    workspace_dir=workspace_dir,
                     command=test_command,
                     framework=run_framework,
                     base_url=base_url,
+                    attempt=1,
                 )
 
-            final_status = (
-                JobStatus.COMPLETED if execution_result.passed else JobStatus.FAILED
-            )
-            error_msg = (
-                None
-                if execution_result.passed
-                else f"Tests failed with exit code {execution_result.exit_code}"
-            )
+                while not execution_result.passed and retries_used < self.settings.max_retries:
+                    retries_used += 1
+                    logger.info("Job %s retrying AI fix (%d/%d)", job_id, retries_used, self.settings.max_retries)
+                    with self.langfuse_tracker.observe_step(
+                        "failure-aria-snapshot",
+                        as_type="retriever",
+                        input_data={"attempt": retries_used, "base_url": base_url},
+                    ) as aria_span:
+                        raw_snapshot = self.script_validator.capture_failure_aria_snapshot(
+                            repo_dir=workspace_dir,
+                            execution_result=execution_result,
+                            base_url=base_url,
+                        )
+                        aria_snapshot = (
+                            raw_snapshot.strip()
+                            if isinstance(raw_snapshot, str) and raw_snapshot.strip()
+                            else None
+                        )
+                        if aria_span is not None:
+                            aria_span.update(
+                                output={
+                                    "captured": aria_snapshot is not None,
+                                    "chars": len(aria_snapshot) if aria_snapshot else 0,
+                                }
+                            )
+                    if aria_snapshot:
+                        execution_result.aria_snapshot = aria_snapshot
 
-            self.repository.complete_job(
-                job_id,
-                status=final_status,
-                action_taken=codex_res.action_taken,
-                matched_scripts=codex_res.matched_scripts,
-                generated_files=changed_files,
-                generated_code=generated_code,
-                selectors=selectors,
-                execution_result=execution_result,
-                token_usage=total_tokens,
-                retries_used=retries_used,
-                error=error_msg,
-                metadata={"codex_summary": codex_res.summary},
+                    with self.langfuse_tracker.observe_agent_attempt(
+                        attempt=retries_used + 1,
+                        provider=self.settings.agent_provider,
+                        model=self.settings.active_model,
+                        request=request,
+                        failure_context=execution_result.output_summary,
+                        aria_snapshot=aria_snapshot,
+                    ) as retry_obs:
+                        codex_res = self.codex_adapter.run_codex(
+                            workspace_dir,
+                            request,
+                            failure_context=execution_result.output_summary,
+                            aria_snapshot=aria_snapshot,
+                        )
+                        retry_obs.record_result(codex_res)
+                    total_tokens = merge_token_usage(total_tokens, codex_res.token_usage)
+
+                    changed_files, generated_code, selectors = self._validate_traced_files(
+                        workspace_dir=workspace_dir,
+                        before_snapshot=before_snapshot,
+                        matched_scripts=codex_res.matched_scripts,
+                        attempt=retries_used + 1,
+                    )
+
+                    test_command = request.test_command or codex_res.test_command or test_command
+                    execution_result = self._run_traced_tests(
+                        workspace_dir=workspace_dir,
+                        command=test_command,
+                        framework=run_framework,
+                        base_url=base_url,
+                        attempt=retries_used + 1,
+                    )
+
+                final_status = (
+                    JobStatus.COMPLETED if execution_result.passed else JobStatus.FAILED
+                )
+                error_msg = (
+                    None
+                    if execution_result.passed
+                    else f"Tests failed with exit code {execution_result.exit_code}"
+                )
+
+                self.repository.complete_job(
+                    job_id,
+                    status=final_status,
+                    action_taken=codex_res.action_taken,
+                    matched_scripts=codex_res.matched_scripts,
+                    generated_files=changed_files,
+                    generated_code=generated_code,
+                    selectors=selectors,
+                    execution_result=execution_result,
+                    token_usage=total_tokens,
+                    retries_used=retries_used,
+                    error=error_msg,
+                    metadata={"codex_summary": codex_res.summary},
+                )
+                if root_span is not None:
+                    root_span.update(
+                        output={
+                            "status": final_status.value,
+                            "action_taken": codex_res.action_taken,
+                            "matched_scripts": codex_res.matched_scripts,
+                            "passed": execution_result.passed,
+                            "retries_used": retries_used,
+                            "selectors_count": len(selectors),
+                            "generated_code": generated_code,
+                            "error": error_msg,
+                        },
+                        level="DEFAULT" if execution_result.passed else "ERROR",
+                        status_message=error_msg,
+                    )
+                self.langfuse_tracker.score_job(
+                    trace_id=getattr(root_span, "trace_id", None),
+                    execution_result=execution_result,
+                    retries_used=retries_used,
+                )
+            except Exception as exc:
+                logger.exception("Job %s failed with error: %s", job_id, exc)
+                self.repository.complete_job(
+                    job_id,
+                    status=JobStatus.FAILED,
+                    generated_files=changed_files,
+                    generated_code=generated_code,
+                    selectors=selectors,
+                    execution_result=execution_result,
+                    token_usage=total_tokens,
+                    retries_used=retries_used,
+                    error=str(exc),
+                )
+                if root_span is not None:
+                    try:
+                        root_span.update(
+                            output={"status": JobStatus.FAILED.value, "error": str(exc)},
+                            level="ERROR",
+                            status_message=str(exc),
+                        )
+                    except Exception:
+                        pass
+            finally:
+                self.workspace_manager.cleanup_workspace(job_id)
+                self.langfuse_tracker.flush()
+
+    def _validate_traced_files(
+        self,
+        *,
+        workspace_dir,
+        before_snapshot,
+        matched_scripts: list[str],
+        attempt: int,
+    ) -> tuple[list[GeneratedFileInfo], Optional[str], Dict[str, str]]:
+        changed_files = self.workspace_manager.collect_generated_files(
+            workspace_dir, before_snapshot
+        )
+        with self.langfuse_tracker.observe_step(
+            "changed-file-policy-check",
+            as_type="guardrail",
+            input_data=[{"path": f.path, "change_type": f.change_type} for f in changed_files],
+            metadata={"attempt": attempt},
+        ) as guard_span:
+            self.script_validator.validate_changed_files(changed_files)
+            if guard_span is not None:
+                guard_span.update(output={"passed": True, "files_checked": len(changed_files)})
+
+        generated_code = self._select_primary_code(changed_files, matched_scripts)
+        selectors = self._safe_extract_selectors(generated_code)
+        return changed_files, generated_code, selectors
+
+    def _run_traced_tests(
+        self,
+        *,
+        workspace_dir,
+        command: Optional[str],
+        framework: str,
+        base_url: Optional[str],
+        attempt: int,
+    ) -> ExecutionResult:
+        with self.langfuse_tracker.observe_step(
+            f"{framework}-test-validation",
+            as_type="evaluator",
+            input_data={"command": command, "framework": framework, "attempt": attempt},
+            metadata={"attempt": attempt},
+        ) as eval_span:
+            result = self.script_validator.run_tests(
+                repo_dir=workspace_dir,
+                command=command,
+                framework=framework,
+                base_url=base_url,
             )
-        except Exception as exc:
-            logger.exception("Job %s failed with error: %s", job_id, exc)
-            self.repository.complete_job(
-                job_id,
-                status=JobStatus.FAILED,
-                generated_files=changed_files,
-                generated_code=generated_code,
-                selectors=selectors,
-                execution_result=execution_result,
-                token_usage=total_tokens,
-                retries_used=retries_used,
-                error=str(exc),
-            )
-        finally:
-            self.workspace_manager.cleanup_workspace(job_id)
+            if eval_span is not None:
+                eval_span.update(
+                    output={
+                        "passed": result.passed,
+                        "exit_code": result.exit_code,
+                        "command": result.command,
+                        "total_tests": result.total_tests,
+                        "passed_tests": result.passed_tests,
+                        "failed_tests": result.failed_tests,
+                        "duration_seconds": result.duration_seconds,
+                    },
+                    level="DEFAULT" if result.passed else "WARNING",
+                    status_message=None if result.passed else f"exit_code={result.exit_code}",
+                )
+            return result
 
     def _select_primary_code(
         self,

@@ -32,6 +32,7 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
         finally:
             if settings.enable_in_process_worker:
                 worker.stop()
+            worker.orchestrator.langfuse_tracker.shutdown()
 
     app = FastAPI(
         title="AI Scripting Agent",

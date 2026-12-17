@@ -90,9 +90,13 @@ class CodexAdapter:
                 f"Codex CLI exited with code {proc.returncode}: {error_detail[:1000]}"
             )
 
-        return self.parse_jsonl_output(proc.stdout)
+        return self.parse_jsonl_output(proc.stdout, prompt=prompt)
 
-    def parse_jsonl_output(self, stdout: str) -> CodexResponse:
+    def parse_jsonl_output(
+        self,
+        stdout: str,
+        prompt: Optional[str] = None,
+    ) -> CodexResponse:
         token_usage = TokenUsage()
         agent_messages: List[str] = []
         events_count = 0
@@ -137,6 +141,7 @@ class CodexAdapter:
             final_text=final_text,
             token_usage=token_usage,
             raw_events_count=events_count,
+            prompt=prompt,
         )
 
     def _extract_structured_json(self, text: str) -> Dict[str, Any]:

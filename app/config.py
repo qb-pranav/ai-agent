@@ -1,8 +1,8 @@
 from functools import lru_cache
 from pathlib import Path
-from typing import List, Literal
+from typing import List, Literal, Optional
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -49,6 +49,30 @@ class Settings(BaseSettings):
 
     worker_poll_interval_seconds: float = Field(default=1.0, ge=0.1, le=60.0)
     enable_in_process_worker: bool = True
+
+    langfuse_enabled: bool = False
+    langfuse_public_key: Optional[SecretStr] = None
+    langfuse_secret_key: Optional[SecretStr] = None
+    langfuse_base_url: str = "https://cloud.langfuse.com"
+    langfuse_host: Optional[str] = None
+    langfuse_environment: str = "development"
+    langfuse_release: Optional[str] = None
+
+    @property
+    def resolved_langfuse_base_url(self) -> str:
+        """Resolve Langfuse base URL supporting both LANGFUSE_BASE_URL and LANGFUSE_HOST."""
+        default_url = "https://cloud.langfuse.com"
+        if self.langfuse_base_url and self.langfuse_base_url.rstrip("/") != default_url:
+            return self.langfuse_base_url.rstrip("/")
+        if self.langfuse_host and self.langfuse_host.strip():
+            return self.langfuse_host.strip().rstrip("/")
+        return (self.langfuse_base_url or default_url).rstrip("/")
+
+    @property
+    def is_langfuse_configured(self) -> bool:
+        pub = self.langfuse_public_key.get_secret_value() if self.langfuse_public_key else ""
+        sec = self.langfuse_secret_key.get_secret_value() if self.langfuse_secret_key else ""
+        return self.langfuse_enabled and bool(pub.strip()) and bool(sec.strip())
 
     @property
     def active_model(self) -> str:

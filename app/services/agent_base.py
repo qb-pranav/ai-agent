@@ -18,6 +18,7 @@ class CodexResponse:
     summary: str
     token_usage: TokenUsage
     raw_events_count: int
+    prompt: Optional[str] = None
 
 
 def build_scripting_prompt(
@@ -140,6 +141,7 @@ def build_response_from_text(
     final_text: str,
     token_usage: TokenUsage,
     raw_events_count: int,
+    prompt: Optional[str] = None,
 ) -> CodexResponse:
     """Convert raw agent text and token counts into a normalized CodexResponse."""
     structured = extract_structured_json(final_text)
@@ -150,5 +152,6 @@ def build_response_from_text(
         summary=str(structured.get("summary", final_text[:500])),
         token_usage=token_usage,
         raw_events_count=raw_events_count,
+        prompt=prompt,
     )
 
