@@ -69,6 +69,7 @@ def build_scripting_prompt(
         "3. Do NOT run `git` commands. Results are returned directly via API.",
         "4. Use resilient locators (role, label, placeholder, text, testId) and explicit waits/assertions; scope text assertions or use `.first()` when a message can appear in both a results table and a toast/banner (to avoid Playwright strict mode violations).",
         "5. Fix scripting-related errors without weakening assertions to mask real application failures.",
+        "6. For async autocomplete/typeahead inputs, wait out transient loading items (e.g. `Searching...`, `Loading...`) before reading/clicking an option, and normalize consecutive whitespace (or use a non-empty / regex check) when comparing DOM `innerText()` against `<input>` values.",
     ]
 
     if failure_context:

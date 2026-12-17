@@ -128,4 +128,6 @@ def test_build_prompt_preserves_failure_context_and_aria_snapshot(
     assert "Previous Test Execution Failure Output:" in prompt
     assert "Captured Page ARIA Snapshot on Failure" in prompt
     assert '- button "Sign In"' in prompt
+    assert "transient loading items" in prompt
+    assert "normalize consecutive whitespace" in prompt
 
