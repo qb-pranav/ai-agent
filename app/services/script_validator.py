@@ -14,6 +14,11 @@ from app.config import Settings
 logger = logging.getLogger(__name__)
 
 _URL_RE = re.compile(r"https?://[^\s\"'<>`]+")
+_QUOTED_TEXT_RE = re.compile(r"""(['"])((?:\\.|(?!\1).){2,80})\1""")
+_ARIA_REF_RE = re.compile(r"\s*\[ref=[^\]]+\]")
+_IGNORED_KEYWORDS = frozenset(
+    {"chromium", "firefox", "webkit", "domcontentloaded", "networkidle", "load"}
+)
 _LOCATOR_EXPR_RE = re.compile(
     r"(?:getBy(?:Role|Label|Placeholder|Text|TestId|Title|AltText)|"
     r"get_by_(?:role|label|placeholder|text|test_id|title|alt_text)|"
@@ -184,16 +189,18 @@ class ScriptValidator:
         if not self.settings.capture_aria_snapshot_on_failure:
             return None
 
+        keywords = self._extract_failure_keywords(execution_result.output_summary)
         from_artifact = self._read_playwright_error_context(repo_dir)
         if from_artifact:
-            return self._truncate_snapshot(from_artifact)
+            cleaned = self._extract_snapshot_body(from_artifact)
+            return self._truncate_snapshot(cleaned, keywords=keywords)
 
         target_url = self._resolve_failure_url(execution_result.output_summary, base_url)
         if not target_url:
             return None
 
         probed = self._probe_live_aria_snapshot(repo_dir, target_url)
-        return self._truncate_snapshot(probed) if probed else None
+        return self._truncate_snapshot(probed, keywords=keywords) if probed else None
 
     def _read_playwright_error_context(self, repo_dir: Path) -> Optional[str]:
         candidates: List[Path] = []
@@ -286,12 +293,104 @@ class ScriptValidator:
             logger.debug("ARIA snapshot probe unavailable: %s", exc)
             return None
 
-    def _truncate_snapshot(self, text: str) -> str:
-        compact = re.sub(r"\n{3,}", "\n\n", text.strip())
+    def _extract_failure_keywords(self, output_summary: str) -> List[str]:
+        """Extract human-readable target labels/text from Playwright error output."""
+        if not output_summary:
+            return []
+
+        keywords: List[str] = []
+        seen: set[str] = set()
+        # Focus on the Call log / Error section when present to avoid noise from paths.
+        for _, raw in _QUOTED_TEXT_RE.findall(output_summary):
+            candidate = raw.strip()
+            lower = candidate.lower()
+            if (
+                not candidate
+                or lower in _IGNORED_KEYWORDS
+                or "/" in candidate
+                or "\\" in candidate
+                or candidate.startswith((".", "#", "["))
+                or not any(ch.isalpha() for ch in candidate)
+            ):
+                continue
+            if lower not in seen:
+                seen.add(lower)
+                keywords.append(candidate)
+
+        keywords.sort(key=len, reverse=True)
+        return keywords[:8]
+
+    def _extract_snapshot_body(self, raw: str) -> str:
+        """Strip Playwright error-context markdown boilerplate and ephemeral ref IDs."""
+        fenced = re.search(
+            r"```(?:yaml)?\s*\n(.*?)\n```",
+            raw,
+            flags=re.DOTALL,
+        )
+        body = fenced.group(1) if fenced else raw
+        body = _ARIA_REF_RE.sub("", body)
+        return body.strip()
+
+    def _truncate_snapshot(
+        self,
+        text: str,
+        keywords: Optional[List[str]] = None,
+    ) -> str:
+        cleaned = _ARIA_REF_RE.sub("", text)
+        compact = re.sub(r"\n{3,}", "\n\n", cleaned.strip())
         limit = self.settings.aria_snapshot_max_chars
         if len(compact) <= limit:
             return compact
+
+        lines = compact.splitlines()
+        anchor_idx = self._find_anchor_line(lines, keywords or [])
+        if anchor_idx is not None:
+            return self._slice_window_around(lines, anchor_idx, limit)
+
         return compact[:limit].rstrip() + "\n... [truncated]"
+
+    def _find_anchor_line(self, lines: List[str], keywords: List[str]) -> Optional[int]:
+        for kw in keywords:
+            kw_lower = kw.lower()
+            for idx, line in enumerate(lines):
+                if kw_lower in line.lower():
+                    return idx
+        for idx, line in enumerate(lines):
+            stripped = line.lstrip()
+            if stripped.startswith(("- main", "main:")):
+                return idx
+        return None
+
+    def _slice_window_around(self, lines: List[str], anchor_idx: int, limit: int) -> str:
+        marker_overhead = 40 if limit > 120 else 0
+        budget = limit - marker_overhead
+        start = anchor_idx
+        end = anchor_idx + 1
+        current_len = len(lines[anchor_idx])
+
+        while start > 0 or end < len(lines):
+            progressed = False
+            if start > 0:
+                prev_len = len(lines[start - 1]) + 1
+                if current_len + prev_len <= budget:
+                    start -= 1
+                    current_len += prev_len
+                    progressed = True
+            if end < len(lines):
+                next_len = len(lines[end]) + 1
+                if current_len + next_len <= budget:
+                    current_len += next_len
+                    end += 1
+                    progressed = True
+            if not progressed:
+                break
+
+        window = "\n".join(lines[start:end]).rstrip()
+        if start > 0:
+            window = "... [truncated above]\n" + window
+        if end < len(lines):
+            window = window + "\n... [truncated]"
+        return window[:limit] if len(window) > limit else window
 
     def extract_selectors_map(self, code: Optional[str]) -> Dict[str, str]:
         """Extract Playwright locator expressions keyed by line number."""

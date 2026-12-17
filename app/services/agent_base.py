@@ -89,7 +89,9 @@ def build_scripting_prompt(
                 "Captured Page ARIA Snapshot on Failure (roles, labels, accessible names):",
                 aria_snapshot,
                 "",
-                "Use the exact accessible roles, labels, and names from this ARIA snapshot when fixing selectors.",
+                "Use the exact accessible roles, labels, and names from this ARIA snapshot when fixing selectors. "
+                "Prefer Playwright semantic/text-anchored locators (e.g. getByRole, getByLabel, getByText, or anchoring from visible text) "
+                "rather than guessing CSS wrapper class names, and click the visible toggle/label/control when a native input is visually hidden.",
             ]
         )
 

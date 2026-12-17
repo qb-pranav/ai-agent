@@ -139,3 +139,82 @@ def test_extract_selectors_map_extracts_playwright_locators(test_settings: Setti
         "line_4": "getByRole('button', { name: 'Login' })",
     }
 
+
+def test_capture_failure_aria_snapshot_centers_around_failing_keyword_and_strips_refs(
+    test_settings: Settings,
+    tmp_path: Path,
+) -> None:
+    limited_settings = test_settings.model_copy(update={"aria_snapshot_max_chars": 500})
+    validator = ScriptValidator(limited_settings)
+
+    nav_lines = "\n".join(f'  - link "Nav Item {i}" [ref=e{i}]' for i in range(45))
+    error_ctx_dir = tmp_path / "test-results" / "test-run"
+    error_ctx_dir.mkdir(parents=True)
+    (error_ctx_dir / "error-context.md").write_text(
+        (
+            "# Page snapshot\n\n"
+            "```yaml\n"
+            "- navigation [ref=e1]:\n"
+            f"{nav_lines}\n"
+            "- main [ref=e100]:\n"
+            '  - heading "Leave List" [ref=e101]\n'
+            '  - generic [ref=e102]:\n'
+            '    - text: Include Past Employees\n'
+            '    - checkbox [ref=e103]\n'
+            '  - button "Search" [ref=e104]\n'
+            "```\n"
+        ),
+        encoding="utf-8",
+    )
+
+    failed_result = ExecutionResult(
+        passed=False,
+        exit_code=1,
+        command="npx playwright test",
+        output_summary="waiting for locator('.oxd-input-group').filter({ hasText: 'Include Past Employees' })",
+    )
+    captured = validator.capture_failure_aria_snapshot(tmp_path, failed_result)
+
+    assert captured is not None
+    assert len(captured) <= 500
+    assert "[ref=" not in captured
+    assert "# Page snapshot" not in captured
+    assert "Include Past Employees" in captured
+    assert "- checkbox" in captured
+    assert "... [truncated above]" in captured
+
+
+def test_capture_failure_aria_snapshot_falls_back_to_main_landmark(
+    test_settings: Settings,
+    tmp_path: Path,
+) -> None:
+    limited_settings = test_settings.model_copy(update={"aria_snapshot_max_chars": 500})
+    validator = ScriptValidator(limited_settings)
+
+    nav_lines = "\n".join(f'  - link "Menu {i}"' for i in range(40))
+    error_ctx_dir = tmp_path / "test-results" / "test-run"
+    error_ctx_dir.mkdir(parents=True)
+    (error_ctx_dir / "error-context.md").write_text(
+        (
+            "- navigation:\n"
+            f"{nav_lines}\n"
+            "- main:\n"
+            '  - heading "Checkout Overview"\n'
+            '  - button "Place Order"\n'
+        ),
+        encoding="utf-8",
+    )
+
+    failed_result = ExecutionResult(
+        passed=False,
+        exit_code=1,
+        command="npx playwright test",
+        output_summary="Test timeout exceeded",
+    )
+    captured = validator.capture_failure_aria_snapshot(tmp_path, failed_result)
+
+    assert captured is not None
+    assert len(captured) <= 500
+    assert 'heading "Checkout Overview"' in captured
+    assert 'button "Place Order"' in captured
+
