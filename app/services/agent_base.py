@@ -67,7 +67,7 @@ def build_scripting_prompt(
         f"1. Write a clean standalone test file under `tests/` (for example `{default_file}`).",
         "2. Do NOT modify `package.json`, `playwright.config.js`, `tsconfig.json`, `pytest.ini`, `node_modules/`, or `.env`.",
         "3. Do NOT run `git` commands. Results are returned directly via API.",
-        "4. Use resilient locators (role, label, placeholder, text, testId) and explicit waits/assertions.",
+        "4. Use resilient locators (role, label, placeholder, text, testId) and explicit waits/assertions; scope text assertions or use `.first()` when a message can appear in both a results table and a toast/banner (to avoid Playwright strict mode violations).",
         "5. Fix scripting-related errors without weakening assertions to mask real application failures.",
     ]
 
