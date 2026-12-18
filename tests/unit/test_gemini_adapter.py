@@ -140,3 +140,28 @@ def test_run_gemini_timeout_raises(
         with pytest.raises(GeminiExecutionError, match="timed out"):
             adapter.run_codex(tmp_path, sample_job_request)
 
+
+def test_run_gemini_forwards_playwright_mcp_prompt_flag(
+    test_settings: Settings,
+    sample_job_request: JobCreateRequest,
+    tmp_path: Path,
+) -> None:
+    adapter = GeminiAdapter(test_settings.model_copy(update={"agent_provider": "gemini"}))
+    mock_proc = MagicMock(
+        returncode=0,
+        stdout=json.dumps(
+            {
+                "response": '{"action_taken": "generated", "matched_scripts": ["tests/generated_test.spec.js"], "test_command": "npx playwright test", "summary": "ok"}',
+                "stats": {},
+            }
+        ),
+        stderr="",
+    )
+
+    with patch("app.services.gemini_adapter.subprocess.run", return_value=mock_proc) as run_mock:
+        adapter.run_codex(tmp_path, sample_job_request, use_playwright_mcp=True)
+
+    cmd = run_mock.call_args[0][0]
+    assert cmd[6] == "--prompt"
+    assert "Live Browser Inspection (Playwright MCP):" in cmd[7]
+

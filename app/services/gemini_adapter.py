@@ -36,11 +36,13 @@ class GeminiAdapter:
         request: JobCreateRequest,
         failure_context: Optional[str] = None,
         aria_snapshot: Optional[str] = None,
+        use_playwright_mcp: bool = False,
     ) -> str:
         return build_scripting_prompt(
             request,
             failure_context=failure_context,
             aria_snapshot=aria_snapshot,
+            use_playwright_mcp=use_playwright_mcp,
         )
 
     def run_codex(
@@ -49,6 +51,7 @@ class GeminiAdapter:
         request: JobCreateRequest,
         failure_context: Optional[str] = None,
         aria_snapshot: Optional[str] = None,
+        use_playwright_mcp: bool = False,
     ) -> CodexResponse:
         """Uniform adapter entrypoint used by JobOrchestrator."""
         return self.run_gemini(
@@ -56,6 +59,7 @@ class GeminiAdapter:
             request,
             failure_context=failure_context,
             aria_snapshot=aria_snapshot,
+            use_playwright_mcp=use_playwright_mcp,
         )
 
     def run_gemini(
@@ -64,11 +68,13 @@ class GeminiAdapter:
         request: JobCreateRequest,
         failure_context: Optional[str] = None,
         aria_snapshot: Optional[str] = None,
+        use_playwright_mcp: bool = False,
     ) -> CodexResponse:
         prompt = self.build_prompt(
             request,
             failure_context=failure_context,
             aria_snapshot=aria_snapshot,
+            use_playwright_mcp=use_playwright_mcp,
         )
         cmd = [
             self.settings.gemini_bin,

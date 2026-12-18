@@ -16,6 +16,7 @@ _IGNORED_DIRS = frozenset(
         "reports",
         "test-results",
         "playwright-report",
+        ".playwright-mcp",
         ".pytest_cache",
         "__pycache__",
     }

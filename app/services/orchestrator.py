@@ -75,13 +75,19 @@ class JobOrchestrator:
                             }
                         )
 
+                use_mcp_attempt_1 = self.settings.should_use_playwright_mcp(1)
                 with self.langfuse_tracker.observe_agent_attempt(
                     attempt=1,
                     provider=self.settings.agent_provider,
                     model=self.settings.active_model,
                     request=request,
+                    use_playwright_mcp=use_mcp_attempt_1,
                 ) as attempt_obs:
-                    codex_res = self.codex_adapter.run_codex(workspace_dir, request)
+                    codex_res = self.codex_adapter.run_codex(
+                        workspace_dir,
+                        request,
+                        use_playwright_mcp=use_mcp_attempt_1,
+                    )
                     attempt_obs.record_result(codex_res)
                 total_tokens = merge_token_usage(total_tokens, codex_res.token_usage)
 
@@ -136,19 +142,23 @@ class JobOrchestrator:
                     if aria_snapshot:
                         execution_result.aria_snapshot = aria_snapshot
 
+                    retry_attempt = retries_used + 1
+                    use_mcp_retry = self.settings.should_use_playwright_mcp(retry_attempt)
                     with self.langfuse_tracker.observe_agent_attempt(
-                        attempt=retries_used + 1,
+                        attempt=retry_attempt,
                         provider=self.settings.agent_provider,
                         model=self.settings.active_model,
                         request=request,
                         failure_context=execution_result.output_summary,
                         aria_snapshot=aria_snapshot,
+                        use_playwright_mcp=use_mcp_retry,
                     ) as retry_obs:
                         codex_res = self.codex_adapter.run_codex(
                             workspace_dir,
                             request,
                             failure_context=execution_result.output_summary,
                             aria_snapshot=aria_snapshot,
+                            use_playwright_mcp=use_mcp_retry,
                         )
                         retry_obs.record_result(codex_res)
                     total_tokens = merge_token_usage(total_tokens, codex_res.token_usage)

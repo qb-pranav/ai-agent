@@ -22,6 +22,9 @@ def test_prepare_and_collect_javascript_workspace(test_settings: Settings) -> No
     # Ignored runtime outputs must not appear as generated files
     (ws / "reports" / "json").mkdir(parents=True)
     (ws / "reports" / "json" / "results.json").write_text("{}", encoding="utf-8")
+    (ws / ".playwright-mcp").mkdir()
+    (ws / ".playwright-mcp" / "page-snapshot.yml").write_text("- button \"Login\"\n", encoding="utf-8")
+    (ws / ".playwright-mcp" / "screenshot.png").write_bytes(b"\x89PNG")
 
     generated = manager.collect_generated_files(ws, before)
     assert len(generated) == 1

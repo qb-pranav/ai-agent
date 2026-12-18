@@ -343,6 +343,7 @@ class LangfuseTracker:
         request: JobCreateRequest,
         failure_context: Optional[str] = None,
         aria_snapshot: Optional[str] = None,
+        use_playwright_mcp: bool = False,
     ) -> Iterator[_AttemptScope]:
         secrets = _extract_secrets(request)
         name = (
@@ -354,6 +355,7 @@ class LangfuseTracker:
             "attempt": attempt,
             "model": model,
             "target_environment": request.target_environment,
+            "use_playwright_mcp": use_playwright_mcp,
         }
         if failure_context:
             attempt_input["failure_context"] = redact_secrets(failure_context, secrets)
@@ -364,7 +366,12 @@ class LangfuseTracker:
             name,
             as_type="agent",
             input_data=attempt_input,
-            metadata={"attempt": attempt, "provider": provider, "model": model},
+            metadata={
+                "attempt": attempt,
+                "provider": provider,
+                "model": model,
+                "use_playwright_mcp": use_playwright_mcp,
+            },
         ) as agent_span:
             yield _AttemptScope(
                 self,

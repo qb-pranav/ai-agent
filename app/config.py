@@ -32,11 +32,14 @@ class Settings(BaseSettings):
 
     codex_bin: str = "codex"
     codex_model: str = "gpt-6-luna"
-    codex_timeout_seconds: int = Field(default=300, ge=10, le=3600)
+    codex_timeout_seconds: int = Field(default=600, ge=10, le=3600)
 
     gemini_bin: str = "gemini"
     gemini_model: str = "gemini-2.5-flash"
-    gemini_timeout_seconds: int = Field(default=300, ge=10, le=3600)
+    gemini_timeout_seconds: int = Field(default=600, ge=10, le=3600)
+
+    enable_playwright_mcp: bool = False
+    playwright_mcp_mode: Literal["always", "on_retry", "off"] = "always"
 
     max_retries: int = Field(default=2, ge=0, le=5)
 
@@ -88,6 +91,16 @@ class Settings(BaseSettings):
     @property
     def allowed_modification_extension_list(self) -> List[str]:
         return _split_csv(self.allowed_modification_extensions)
+
+    def should_use_playwright_mcp(self, attempt: int) -> bool:
+        """Return whether Playwright MCP should be active for the given 1-based attempt."""
+        if not self.enable_playwright_mcp or self.playwright_mcp_mode == "off":
+            return False
+        if self.playwright_mcp_mode == "always":
+            return True
+        if self.playwright_mcp_mode == "on_retry":
+            return attempt > 1
+        return False
 
 
 @lru_cache

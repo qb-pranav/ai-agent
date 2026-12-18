@@ -25,6 +25,7 @@ def build_scripting_prompt(
     request: JobCreateRequest,
     failure_context: Optional[str] = None,
     aria_snapshot: Optional[str] = None,
+    use_playwright_mcp: bool = False,
 ) -> str:
     """Build the standardized QA automation prompt shared across CLI agents."""
     requirements_json = json.dumps(
@@ -71,6 +72,18 @@ def build_scripting_prompt(
         "5. Fix scripting-related errors without weakening assertions to mask real application failures.",
         "6. For async autocomplete/typeahead inputs, wait out transient loading items (e.g. `Searching...`, `Loading...`) before reading/clicking an option, and normalize consecutive whitespace (or use a non-empty / regex check) when comparing DOM `innerText()` against `<input>` values.",
     ]
+
+    if use_playwright_mcp:
+        prompt_parts.extend(
+            [
+                "",
+                "Live Browser Inspection (Playwright MCP):",
+                "Playwright MCP browser tools are enabled for this attempt. Before writing or updating the test file, "
+                "use the Playwright MCP browser tools to walk through the target URL and steps live so you can inspect "
+                "exact roles/names, chip close controls, autocomplete timing, toggles, and real DOM structure instead of guessing selectors.",
+                f"Ignore any Playwright MCP snapshot files, screenshots, or logs when creating `{default_file}`, and do not place them under `tests/`.",
+            ]
+        )
 
     if failure_context:
         prompt_parts.extend(

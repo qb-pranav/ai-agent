@@ -130,4 +130,66 @@ def test_build_prompt_preserves_failure_context_and_aria_snapshot(
     assert '- button "Sign In"' in prompt
     assert "transient loading items" in prompt
     assert "normalize consecutive whitespace" in prompt
+    assert "Live Browser Inspection (Playwright MCP):" not in prompt
+
+
+def test_build_prompt_includes_playwright_mcp_instructions_when_enabled(
+    test_settings: Settings,
+    sample_job_request: JobCreateRequest,
+) -> None:
+    adapter = CodexAdapter(test_settings)
+    prompt = adapter.build_prompt(sample_job_request, use_playwright_mcp=True)
+
+    assert "Live Browser Inspection (Playwright MCP):" in prompt
+    assert "tests/generated_test.spec.js" in prompt
+
+
+def test_run_codex_playwright_mcp_override_depends_on_config_toml(
+    test_settings: Settings,
+    sample_job_request: JobCreateRequest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codex_home = tmp_path / "codex_home"
+    codex_home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+
+    adapter = CodexAdapter(test_settings)
+    mock_proc = MagicMock(
+        returncode=0,
+        stdout=json.dumps(
+            {
+                "type": "item.completed",
+                "item": {
+                    "type": "agent_message",
+                    "text": '{"action_taken": "generated", "matched_scripts": ["tests/generated_test.spec.js"], "test_command": "npx playwright test", "summary": "ok"}',
+                },
+            }
+        ),
+        stderr="",
+    )
+
+    # Without [mcp_servers.playwright] in config.toml, no -c override is passed.
+    with patch("app.services.codex_adapter.subprocess.run", return_value=mock_proc) as run_mock:
+        adapter.run_codex(tmp_path, sample_job_request, use_playwright_mcp=False)
+    assert "-c" not in run_mock.call_args[0][0]
+
+    # With [mcp_servers.playwright] configured, -c explicitly toggles enabled=false/true.
+    (codex_home / "config.toml").write_text(
+        '[mcp_servers.playwright]\ncommand = "playwright-mcp"\nargs = ["--headless"]\n',
+        encoding="utf-8",
+    )
+    with patch("app.services.codex_adapter.subprocess.run", return_value=mock_proc) as run_mock:
+        adapter.run_codex(tmp_path, sample_job_request, use_playwright_mcp=False)
+    cmd_off = run_mock.call_args[0][0]
+    assert "-c" in cmd_off
+    assert "mcp_servers.playwright.enabled=false" in cmd_off
+    assert "Live Browser Inspection (Playwright MCP):" not in cmd_off[-1]
+
+    with patch("app.services.codex_adapter.subprocess.run", return_value=mock_proc) as run_mock:
+        adapter.run_codex(tmp_path, sample_job_request, use_playwright_mcp=True)
+    cmd_on = run_mock.call_args[0][0]
+    assert "-c" in cmd_on
+    assert "mcp_servers.playwright.enabled=true" in cmd_on
+    assert "Live Browser Inspection (Playwright MCP):" in cmd_on[-1]
 

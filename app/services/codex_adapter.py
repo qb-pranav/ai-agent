@@ -1,7 +1,14 @@
 import json
+import logging
+import os
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+try:
+    import tomllib
+except ImportError:  # pragma: no cover - Python < 3.11
+    tomllib = None  # type: ignore[assignment]
 
 from app.api.schemas import JobCreateRequest, TokenUsage
 from app.config import Settings
@@ -18,22 +25,41 @@ class CodexExecutionError(RuntimeError):
     """Raised when Codex CLI fails or times out."""
 
 
+logger = logging.getLogger(__name__)
+
+
 class CodexAdapter:
     """Adapter for invoking Codex CLI in non-interactive `codex exec` mode."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
+    @staticmethod
+    def _has_playwright_mcp_config() -> bool:
+        """Check whether [mcp_servers.playwright] is defined in Codex config.toml."""
+        codex_home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
+        config_path = codex_home / "config.toml"
+        if not config_path.is_file() or tomllib is None:
+            return False
+        try:
+            data = tomllib.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        mcp_servers = data.get("mcp_servers")
+        return isinstance(mcp_servers, dict) and "playwright" in mcp_servers
+
     def build_prompt(
         self,
         request: JobCreateRequest,
         failure_context: Optional[str] = None,
         aria_snapshot: Optional[str] = None,
+        use_playwright_mcp: bool = False,
     ) -> str:
         return build_scripting_prompt(
             request,
             failure_context=failure_context,
             aria_snapshot=aria_snapshot,
+            use_playwright_mcp=use_playwright_mcp,
         )
 
     def run_codex(
@@ -42,11 +68,13 @@ class CodexAdapter:
         request: JobCreateRequest,
         failure_context: Optional[str] = None,
         aria_snapshot: Optional[str] = None,
+        use_playwright_mcp: bool = False,
     ) -> CodexResponse:
         prompt = self.build_prompt(
             request,
             failure_context=failure_context,
             aria_snapshot=aria_snapshot,
+            use_playwright_mcp=use_playwright_mcp,
         )
         cmd = [
             self.settings.codex_bin,
@@ -61,8 +89,16 @@ class CodexAdapter:
             self.settings.codex_model,
             "--cd",
             str(workspace),
-            prompt,
         ]
+        if self._has_playwright_mcp_config():
+            enabled_value = "true" if use_playwright_mcp else "false"
+            cmd.extend(["-c", f"mcp_servers.playwright.enabled={enabled_value}"])
+        elif use_playwright_mcp:
+            logger.warning(
+                "Playwright MCP is requested for this attempt, but [mcp_servers.playwright] "
+                "is not configured in Codex config.toml; running Codex without Playwright MCP override."
+            )
+        cmd.append(prompt)
         env = build_cli_env(self.settings.codex_bin)
 
         try:
