@@ -247,3 +247,69 @@ def test_orchestrator_passes_playwright_mcp_flag_on_retry_only(
 
     assert codex_adapter.run_codex.call_args_list[0].kwargs["use_playwright_mcp"] is False
     assert codex_adapter.run_codex.call_args_list[1].kwargs["use_playwright_mcp"] is True
+
+
+def test_orchestrator_passes_prior_failure_history_across_retries(
+    test_settings: Settings,
+    repository: JobRepository,
+    sample_job_request: JobCreateRequest,
+    tmp_path: Path,
+) -> None:
+    job = repository.create_job("job-hist", test_settings.codex_model, sample_job_request)
+
+    workspace_manager = MagicMock()
+    workspace_manager.prepare_workspace.return_value = tmp_path / "ws"
+    workspace_manager.snapshot_files.return_value = {}
+    workspace_manager.collect_generated_files.return_value = [
+        GeneratedFileInfo(path="tests/auth.spec.js", change_type="created", content="// ok\n")
+    ]
+
+    codex_adapter = MagicMock()
+    codex_adapter.run_codex.return_value = CodexResponse(
+        action_taken="generated",
+        matched_scripts=["tests/auth.spec.js"],
+        test_command="npx playwright test tests/auth.spec.js",
+        summary="done",
+        token_usage=TokenUsage(input_tokens=10, output_tokens=5, total_tokens=15),
+        raw_events_count=1,
+    )
+
+    validator = MagicMock()
+    validator.capture_failure_aria_snapshot.return_value = None
+    validator.extract_selectors_map.return_value = {}
+    validator.run_tests.side_effect = [
+        ExecutionResult(
+            passed=False,
+            exit_code=1,
+            command="npx playwright test tests/auth.spec.js",
+            output_summary="Error: strict mode violation\nLocator: locator('.chip i')",
+        ),
+        ExecutionResult(
+            passed=False,
+            exit_code=1,
+            command="npx playwright test tests/auth.spec.js",
+            output_summary="Error: element(s) not found\n- waiting for getByText('Missing')",
+        ),
+        ExecutionResult(
+            passed=True,
+            exit_code=0,
+            command="npx playwright test tests/auth.spec.js",
+            total_tests=1,
+            passed_tests=1,
+        ),
+    ]
+
+    orchestrator = JobOrchestrator(
+        settings=test_settings,
+        repository=repository,
+        workspace_manager=workspace_manager,
+        codex_adapter=codex_adapter,
+        script_validator=validator,
+    )
+    orchestrator.execute_job(job.job_id, sample_job_request)
+
+    # Attempt 2 (retry 1) has no earlier history beyond failure_context
+    assert codex_adapter.run_codex.call_args_list[1].kwargs["previous_failures"] is None
+    # Attempt 3 (retry 2) receives Attempt 1's concise summary
+    retry2_hist = codex_adapter.run_codex.call_args_list[2].kwargs["previous_failures"]
+    assert retry2_hist == ["Attempt 1: Error: strict mode violation | Locator: locator('.chip i')"]

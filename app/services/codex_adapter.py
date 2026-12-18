@@ -54,12 +54,14 @@ class CodexAdapter:
         failure_context: Optional[str] = None,
         aria_snapshot: Optional[str] = None,
         use_playwright_mcp: bool = False,
+        previous_failures: Optional[List[str]] = None,
     ) -> str:
         return build_scripting_prompt(
             request,
             failure_context=failure_context,
             aria_snapshot=aria_snapshot,
             use_playwright_mcp=use_playwright_mcp,
+            previous_failures=previous_failures,
         )
 
     def run_codex(
@@ -69,12 +71,14 @@ class CodexAdapter:
         failure_context: Optional[str] = None,
         aria_snapshot: Optional[str] = None,
         use_playwright_mcp: bool = False,
+        previous_failures: Optional[List[str]] = None,
     ) -> CodexResponse:
         prompt = self.build_prompt(
             request,
             failure_context=failure_context,
             aria_snapshot=aria_snapshot,
             use_playwright_mcp=use_playwright_mcp,
+            previous_failures=previous_failures,
         )
         cmd = [
             self.settings.codex_bin,

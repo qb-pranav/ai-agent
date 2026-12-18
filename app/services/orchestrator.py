@@ -114,6 +114,7 @@ class JobOrchestrator:
                     attempt=1,
                 )
 
+                failure_history: list[str] = []
                 while not execution_result.passed and retries_used < self.settings.max_retries:
                     retries_used += 1
                     logger.info("Job %s retrying AI fix (%d/%d)", job_id, retries_used, self.settings.max_retries)
@@ -159,8 +160,12 @@ class JobOrchestrator:
                             failure_context=execution_result.output_summary,
                             aria_snapshot=aria_snapshot,
                             use_playwright_mcp=use_mcp_retry,
+                            previous_failures=list(failure_history) or None,
                         )
                         retry_obs.record_result(codex_res)
+                    failure_history.append(
+                        self._summarize_failure_line(retries_used, execution_result.output_summary)
+                    )
                     total_tokens = merge_token_usage(total_tokens, codex_res.token_usage)
 
                     changed_files, generated_code, selectors = self._validate_traced_files(
@@ -324,6 +329,28 @@ class JobOrchestrator:
             if item.content and item.change_type != "deleted":
                 return item.content
         return None
+
+    @staticmethod
+    def _summarize_failure_line(attempt: int, output_summary: Optional[str]) -> str:
+        """Build a concise 1-line summary of a failed attempt for retry history."""
+        if not output_summary:
+            return f"Attempt {attempt}: test failed (no output)."
+        lines = [line.strip() for line in output_summary.splitlines() if line.strip()]
+        error_line = next(
+            (line for line in lines if line.startswith(("Error:", "Test timeout"))),
+            lines[0],
+        )
+        locator_line = next(
+            (line for line in lines if line.startswith(("Locator:", "- waiting for "))),
+            None,
+        )
+        parts = [error_line]
+        if locator_line and locator_line not in error_line:
+            parts.append(locator_line.lstrip("- ").strip())
+        summary = " | ".join(parts)
+        if len(summary) > 280:
+            summary = summary[:277].rstrip() + "..."
+        return f"Attempt {attempt}: {summary}"
 
     def _safe_extract_selectors(self, code: Optional[str]) -> Dict[str, str]:
         if not code:

@@ -132,7 +132,8 @@ def test_build_prompt_preserves_failure_context_and_aria_snapshot(
     assert "/Searching|Loading/i" in prompt
     assert "normalize consecutive whitespace on BOTH sides" in prompt
     assert "Keep already-passing earlier steps unchanged" in prompt
-    assert "CSS ::before pseudo-elements" in prompt
+    assert "CSS `::before` pseudo-elements" in prompt
+    assert "CSS `::after` pseudo-elements" in prompt
     assert "Live Browser Inspection (Playwright MCP):" not in prompt
 
 
@@ -144,14 +145,19 @@ def test_build_prompt_includes_playwright_mcp_instructions_when_enabled(
     initial_prompt = adapter.build_prompt(sample_job_request, use_playwright_mcp=True)
     assert "Live Browser Inspection (Playwright MCP):" in initial_prompt
     assert "walk through the target URL and steps live" in initial_prompt
+    assert "CSS `::after` pseudo-elements" in initial_prompt
     assert "tests/generated_test.spec.js" in initial_prompt
 
     retry_prompt = adapter.build_prompt(
         sample_job_request,
         failure_context="Error: timeout",
         use_playwright_mcp=True,
+        previous_failures=["Attempt 1: Error: strict mode violation"],
     )
     assert "Make minimal targeted edits to fix only the failing step" in retry_prompt
+    assert "`browser_evaluate` to inspect the element's `outerHTML`" in retry_prompt
+    assert "Earlier Failed Attempts (do NOT repeat these failed locators or approaches):" in retry_prompt
+    assert "- Attempt 1: Error: strict mode violation" in retry_prompt
 
 
 def test_run_codex_playwright_mcp_override_depends_on_config_toml(
