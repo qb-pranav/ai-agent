@@ -76,14 +76,23 @@ def build_scripting_prompt(
         "5. Fix scripting-related errors without weakening assertions to mask real application failures.",
         "6. For async autocomplete/typeahead inputs, filter/wait out transient loading items with an unanchored case-insensitive regex (e.g. `/Searching|Loading/i` — never anchor exact dot counts like `\\.\\.\\.$`) before reading/clicking an option, and normalize consecutive whitespace on BOTH sides (e.g. compare `(await input.inputValue()).replace(/\\s+/g, ' ').trim()` or use a `\\s+` regex in `toHaveValue(...)`) when comparing DOM `innerText()` against `<input>` values.",
         "7. In ARIA snapshots (including Playwright MCP snapshots), trailing `*` on required field labels often comes from CSS `::after` pseudo-elements — omit trailing `*` or avoid `exact: true` with `*` when matching DOM text. Similarly, icon-font glyphs (Private-Use Unicode characters) come from CSS `::before` pseudo-elements and do not match `getByText()` — target the icon/control element structurally inside its parent container (e.g. `locator('i, svg, [role=\"button\"], button')`) instead.",
-        "8. Never hardcode counts, names, IDs, dates, or other data values observed during live inspection or in a previous run (e.g. `toHaveCount(6)` for table rows); shared/demo sites change between runs. Assert relative conditions instead (e.g. every row checkbox is checked, count is greater than 0) unless the test step itself specifies the exact value.",
+        "8. Never hardcode counts, names, IDs, dates, or other data values observed during live inspection or in a previous run (e.g. `toHaveCount(6)` for table rows); shared/demo sites change between runs. Assert relative conditions instead (e.g. count is greater than 0; for bulk `Select All` in tables where a protected row such as the currently logged-in user may stay unchecked without `disabled`, verify at least one selectable row is checked and any expected bulk-action button is visible) unless the test step itself specifies the exact value.",
         "9. Before finishing a retry, re-read the edited lines in the test file and confirm the change you describe in your summary is actually present.",
     ]
 
     if batch_info is not None:
         batch_idx, total_batches = batch_info
         code_lang = "python" if language == "python" else "typescript" if language == "typescript" else "javascript"
-        if verified_script:
+        if failure_context:
+            prompt_parts.extend(
+                [
+                    "",
+                    f"Incremental Batch Retry (Batch {batch_idx} of {total_batches}):",
+                    f"Edit the existing `{default_file}` currently on disk to fix ONLY the failing line below. "
+                    f"Do NOT rewrite Batch {batch_idx} from scratch and do NOT discard fixes made in earlier batches or earlier retries of this batch.",
+                ]
+            )
+        elif verified_script:
             prompt_parts.extend(
                 [
                     "",

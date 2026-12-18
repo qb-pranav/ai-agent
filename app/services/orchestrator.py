@@ -204,7 +204,7 @@ class JobOrchestrator:
                                 use_playwright_mcp=use_mcp_retry,
                                 previous_failures=list(failure_history) or None,
                                 failure_dom_html=failure_dom_html,
-                                verified_script=verified_script,
+                                verified_script=None,
                                 batch_info=batch_info,
                             )
                             retry_obs.record_result(codex_res)

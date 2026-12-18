@@ -183,6 +183,16 @@ def test_build_prompt_includes_batch_info_verified_script_and_failure_dom(
     assert "Captured Live DOM HTML Snippet on Failure" in batch2
     assert '<span class="oxd-chip">Pending Approval<i class="bi-x"></i></span>' in batch2
 
+    batch2_retry = adapter.build_prompt(
+        sample_job_request,
+        batch_info=(2, 3),
+        failure_context="Error: failed line",
+        verified_script="should not be emitted on retry",
+    )
+    assert "Incremental Batch Retry (Batch 2 of 3):" in batch2_retry
+    assert "Do NOT rewrite Batch 2 from scratch" in batch2_retry
+    assert "should not be emitted on retry" not in batch2_retry
+
 
 def test_run_codex_playwright_mcp_override_depends_on_config_toml(
     test_settings: Settings,

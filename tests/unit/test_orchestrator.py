@@ -386,7 +386,7 @@ def test_orchestrator_batches_long_steps_and_forwards_verified_script_and_dom(
     assert len(calls[1].args[1].test_requirements[0].steps) == 2
 
     assert calls[2].kwargs["batch_info"] == (2, 2)
-    assert calls[2].kwargs["verified_script"] == "// batch 1\n"
+    assert calls[2].kwargs["verified_script"] is None
     assert calls[2].kwargs["failure_dom_html"] == '<span class="chip">Pending<i></i></span>'
 
     stored = repository.get_job(job.job_id)
