@@ -129,7 +129,10 @@ def test_build_prompt_preserves_failure_context_and_aria_snapshot(
     assert "Captured Page ARIA Snapshot on Failure" in prompt
     assert '- button "Sign In"' in prompt
     assert "transient loading items" in prompt
-    assert "normalize consecutive whitespace" in prompt
+    assert "/Searching|Loading/i" in prompt
+    assert "normalize consecutive whitespace on BOTH sides" in prompt
+    assert "Keep already-passing earlier steps unchanged" in prompt
+    assert "CSS ::before pseudo-elements" in prompt
     assert "Live Browser Inspection (Playwright MCP):" not in prompt
 
 
@@ -138,10 +141,17 @@ def test_build_prompt_includes_playwright_mcp_instructions_when_enabled(
     sample_job_request: JobCreateRequest,
 ) -> None:
     adapter = CodexAdapter(test_settings)
-    prompt = adapter.build_prompt(sample_job_request, use_playwright_mcp=True)
+    initial_prompt = adapter.build_prompt(sample_job_request, use_playwright_mcp=True)
+    assert "Live Browser Inspection (Playwright MCP):" in initial_prompt
+    assert "walk through the target URL and steps live" in initial_prompt
+    assert "tests/generated_test.spec.js" in initial_prompt
 
-    assert "Live Browser Inspection (Playwright MCP):" in prompt
-    assert "tests/generated_test.spec.js" in prompt
+    retry_prompt = adapter.build_prompt(
+        sample_job_request,
+        failure_context="Error: timeout",
+        use_playwright_mcp=True,
+    )
+    assert "Make minimal targeted edits to fix only the failing step" in retry_prompt
 
 
 def test_run_codex_playwright_mcp_override_depends_on_config_toml(

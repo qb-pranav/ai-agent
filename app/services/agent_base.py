@@ -70,7 +70,7 @@ def build_scripting_prompt(
         "3. Do NOT run `git` commands. Results are returned directly via API.",
         "4. Use resilient locators (role, label, placeholder, text, testId) and explicit waits/assertions; scope text assertions or use `.first()` when a message can appear in both a results table and a toast/banner (to avoid Playwright strict mode violations).",
         "5. Fix scripting-related errors without weakening assertions to mask real application failures.",
-        "6. For async autocomplete/typeahead inputs, wait out transient loading items (e.g. `Searching...`, `Loading...`) before reading/clicking an option, and normalize consecutive whitespace (or use a non-empty / regex check) when comparing DOM `innerText()` against `<input>` values.",
+        "6. For async autocomplete/typeahead inputs, filter/wait out transient loading items with an unanchored case-insensitive regex (e.g. `/Searching|Loading/i` — never anchor exact dot counts like `\\.\\.\\.$`) before reading/clicking an option, and normalize consecutive whitespace on BOTH sides (e.g. compare `(await input.inputValue()).replace(/\\s+/g, ' ').trim()` or use a `\\s+` regex in `toHaveValue(...)`) when comparing DOM `innerText()` against `<input>` values.",
     ]
 
     if use_playwright_mcp:
@@ -78,9 +78,15 @@ def build_scripting_prompt(
             [
                 "",
                 "Live Browser Inspection (Playwright MCP):",
-                "Playwright MCP browser tools are enabled for this attempt. Before writing or updating the test file, "
-                "use the Playwright MCP browser tools to walk through the target URL and steps live so you can inspect "
-                "exact roles/names, chip close controls, autocomplete timing, toggles, and real DOM structure instead of guessing selectors.",
+                (
+                    "Playwright MCP browser tools are enabled for this retry. Make minimal targeted edits to fix only the failing step "
+                    "and do NOT rewrite already-passing earlier steps; only use Playwright MCP to inspect the failing control if the error "
+                    "and snapshot below are insufficient to confirm the right DOM locator (avoid re-walking the entire app unnecessarily)."
+                    if failure_context
+                    else "Playwright MCP browser tools are enabled for this attempt. Before writing the test file, "
+                    "use the Playwright MCP browser tools to walk through the target URL and steps live so you can inspect "
+                    "exact roles/names, chip close controls, autocomplete timing, toggles, and real DOM structure instead of guessing selectors."
+                ),
                 f"Ignore any Playwright MCP snapshot files, screenshots, or logs when creating `{default_file}`, and do not place them under `tests/`.",
             ]
         )
@@ -93,6 +99,7 @@ def build_scripting_prompt(
                 failure_context[:4000],
                 "",
                 "Fix only scripting-related issues (selectors, waits, imports, syntax, or test setup). "
+                "Keep already-passing earlier steps unchanged and make minimal targeted edits to fix the failing line. "
                 "Do NOT weaken or alter assertions to mask real application bugs.",
             ]
         )
@@ -107,7 +114,8 @@ def build_scripting_prompt(
                 "Use the exact accessible roles, labels, and names from this ARIA snapshot when fixing selectors. "
                 "Prefer Playwright semantic/text-anchored locators (e.g. getByRole, getByLabel, getByText, or anchoring from visible text) "
                 "rather than guessing CSS wrapper class names, and click the visible toggle/label/control when a native input is visually hidden. "
-                "Note: Trailing '*' on required field labels in ARIA snapshots often comes from CSS ::after pseudo-elements — omit trailing '*' or avoid exact: true with '*' when matching DOM text.",
+                "Note: Trailing '*' on required field labels in ARIA snapshots often comes from CSS ::after pseudo-elements — omit trailing '*' or avoid exact: true with '*' when matching DOM text. "
+                "Similarly, icon-font glyphs (Private-Use Unicode characters) in ARIA snapshots come from CSS ::before pseudo-elements and do not match `getByText()` — target the icon/control element structurally inside its parent container (e.g. `locator('i, svg, [role=\"button\"], button')`) instead.",
             ]
         )
 
