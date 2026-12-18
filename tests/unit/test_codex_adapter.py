@@ -169,6 +169,7 @@ def test_build_prompt_includes_batch_info_verified_script_and_failure_dom(
     adapter = CodexAdapter(test_settings)
     batch1 = adapter.build_prompt(sample_job_request, batch_info=(1, 3))
     assert "Incremental Batch Generation (Batch 1 of 3):" in batch1
+    assert "without adding `(Batch 1)`" in batch1
     assert "Do NOT invent or include future steps" in batch1
 
     batch2 = adapter.build_prompt(

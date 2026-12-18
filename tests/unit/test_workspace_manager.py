@@ -11,7 +11,9 @@ def test_prepare_and_collect_javascript_workspace(test_settings: Settings) -> No
         ws = manager.prepare_workspace("job-js", language="javascript")
 
     assert (ws / "package.json").exists()
-    assert (ws / "playwright.config.js").exists()
+    pw_cfg = (ws / "playwright.config.js").read_text(encoding="utf-8")
+    assert "actionTimeout: 10000" in pw_cfg
+    assert "navigationTimeout: 30000" in pw_cfg
     assert (ws / "tests").is_dir()
 
     before = manager.snapshot_files(ws)

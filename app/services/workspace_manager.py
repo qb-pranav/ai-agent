@@ -51,6 +51,8 @@ module.exports = defineConfig({
   use: {
     baseURL: process.env.BASE_URL || undefined,
     headless: true,
+    actionTimeout: 10000,
+    navigationTimeout: 30000,
     screenshot: 'only-on-failure',
     trace: 'retain-on-failure',
     video: 'off',

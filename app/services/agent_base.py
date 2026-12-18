@@ -111,6 +111,7 @@ def build_scripting_prompt(
                     "",
                     f"Incremental Batch Generation (Batch {batch_idx} of {total_batches}):",
                     f"Generate `{default_file}` containing ONLY the steps listed above for Batch {batch_idx}. "
+                    "Use the overall test title in `test(...)` without adding `(Batch 1)` or batch numbers to the title. "
                     "Later batches will append the remaining steps into this same test file, so keep the test structure clean and use clear variable names for shared UI containers/controls. "
                     "Do NOT invent or include future steps not listed above.",
                 ]
