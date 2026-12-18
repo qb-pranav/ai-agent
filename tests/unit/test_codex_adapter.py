@@ -134,6 +134,8 @@ def test_build_prompt_preserves_failure_context_and_aria_snapshot(
     assert "Keep already-passing earlier steps unchanged" in prompt
     assert "CSS `::before` pseudo-elements" in prompt
     assert "CSS `::after` pseudo-elements" in prompt
+    assert "Never hardcode counts, names, IDs, dates" in prompt
+    assert "confirm the change you describe in your summary is actually present" in prompt
     assert "Live Browser Inspection (Playwright MCP):" not in prompt
 
 

@@ -73,6 +73,8 @@ def build_scripting_prompt(
         "5. Fix scripting-related errors without weakening assertions to mask real application failures.",
         "6. For async autocomplete/typeahead inputs, filter/wait out transient loading items with an unanchored case-insensitive regex (e.g. `/Searching|Loading/i` — never anchor exact dot counts like `\\.\\.\\.$`) before reading/clicking an option, and normalize consecutive whitespace on BOTH sides (e.g. compare `(await input.inputValue()).replace(/\\s+/g, ' ').trim()` or use a `\\s+` regex in `toHaveValue(...)`) when comparing DOM `innerText()` against `<input>` values.",
         "7. In ARIA snapshots (including Playwright MCP snapshots), trailing `*` on required field labels often comes from CSS `::after` pseudo-elements — omit trailing `*` or avoid `exact: true` with `*` when matching DOM text. Similarly, icon-font glyphs (Private-Use Unicode characters) come from CSS `::before` pseudo-elements and do not match `getByText()` — target the icon/control element structurally inside its parent container (e.g. `locator('i, svg, [role=\"button\"], button')`) instead.",
+        "8. Never hardcode counts, names, IDs, dates, or other data values observed during live inspection or in a previous run (e.g. `toHaveCount(6)` for table rows); shared/demo sites change between runs. Assert relative conditions instead (e.g. every row checkbox is checked, count is greater than 0) unless the test step itself specifies the exact value.",
+        "9. Before finishing a retry, re-read the edited lines in the test file and confirm the change you describe in your summary is actually present.",
     ]
 
     if use_playwright_mcp:
