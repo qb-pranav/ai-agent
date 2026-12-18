@@ -313,3 +313,85 @@ def test_orchestrator_passes_prior_failure_history_across_retries(
     # Attempt 3 (retry 2) receives Attempt 1's concise summary
     retry2_hist = codex_adapter.run_codex.call_args_list[2].kwargs["previous_failures"]
     assert retry2_hist == ["Attempt 1: Error: strict mode violation | Locator: locator('.chip i')"]
+
+
+def test_orchestrator_batches_long_steps_and_forwards_verified_script_and_dom(
+    test_settings: Settings,
+    repository: JobRepository,
+    tmp_path: Path,
+) -> None:
+    from app.api.schemas import TestRequirement
+
+    settings = test_settings.model_copy(update={"step_batch_size": 3, "max_retries": 1})
+    req = JobCreateRequest(
+        file_type_to_generate="JS",
+        target_environment="https://example.com",
+        test_requirements=[
+            TestRequirement(
+                title="Long flow",
+                steps=[f"Step {i}" for i in range(5)],
+                expected_result="Final done",
+            )
+        ],
+        scripting_instructions="Generate test",
+    )
+    job = repository.create_job("job-batch", settings.codex_model, req)
+
+    workspace_manager = MagicMock()
+    workspace_manager.prepare_workspace.return_value = tmp_path / "ws"
+    workspace_manager.snapshot_files.return_value = {}
+    workspace_manager.collect_generated_files.side_effect = [
+        [GeneratedFileInfo(path="tests/a.spec.js", change_type="created", content="// batch 1\n")],
+        [GeneratedFileInfo(path="tests/a.spec.js", change_type="created", content="// batch 2 fail\n")],
+        [GeneratedFileInfo(path="tests/a.spec.js", change_type="created", content="// batch 2 ok\n")],
+    ]
+
+    codex_adapter = MagicMock()
+    codex_adapter.run_codex.return_value = CodexResponse(
+        action_taken="generated",
+        matched_scripts=["tests/a.spec.js"],
+        test_command="npx playwright test tests/a.spec.js",
+        summary="ok",
+        token_usage=TokenUsage(input_tokens=10, output_tokens=5, total_tokens=15),
+        raw_events_count=1,
+    )
+
+    validator = MagicMock()
+    validator.capture_failure_aria_snapshot.return_value = '- text: Pending'
+    validator.capture_failure_dom_snippet.return_value = '<span class="chip">Pending<i></i></span>'
+    validator.extract_selectors_map.return_value = {}
+    validator.run_tests.side_effect = [
+        ExecutionResult(passed=True, exit_code=0, command="npx playwright test tests/a.spec.js", total_tests=1, passed_tests=1),
+        ExecutionResult(passed=False, exit_code=1, command="npx playwright test tests/a.spec.js", output_summary="Error: not found"),
+        ExecutionResult(passed=True, exit_code=0, command="npx playwright test tests/a.spec.js", total_tests=1, passed_tests=1),
+    ]
+
+    orch = JobOrchestrator(
+        settings=settings,
+        repository=repository,
+        workspace_manager=workspace_manager,
+        codex_adapter=codex_adapter,
+        script_validator=validator,
+    )
+    orch.execute_job(job.job_id, req)
+
+    calls = codex_adapter.run_codex.call_args_list
+    assert len(calls) == 3
+    assert calls[0].kwargs["batch_info"] == (1, 2)
+    assert calls[0].kwargs["verified_script"] is None
+    assert len(calls[0].args[1].test_requirements[0].steps) == 3
+
+    assert calls[1].kwargs["batch_info"] == (2, 2)
+    assert calls[1].kwargs["verified_script"] == "// batch 1\n"
+    assert len(calls[1].args[1].test_requirements[0].steps) == 2
+
+    assert calls[2].kwargs["batch_info"] == (2, 2)
+    assert calls[2].kwargs["verified_script"] == "// batch 1\n"
+    assert calls[2].kwargs["failure_dom_html"] == '<span class="chip">Pending<i></i></span>'
+
+    stored = repository.get_job(job.job_id)
+    assert stored is not None
+    assert stored.status == JobStatus.COMPLETED
+    assert stored.data == "// batch 2 ok\n"
+    assert stored.metadata["batches_total"] == 2
+    assert stored.metadata["batches_completed"] == 2

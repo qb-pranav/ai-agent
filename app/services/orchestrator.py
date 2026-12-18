@@ -1,11 +1,12 @@
 import logging
-from typing import Dict, Optional, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 from app.api.schemas import (
     ExecutionResult,
     GeneratedFileInfo,
     JobCreateRequest,
     JobStatus,
+    TestRequirement,
     TokenUsage,
 )
 from app.config import Settings
@@ -75,104 +76,52 @@ class JobOrchestrator:
                             }
                         )
 
-                use_mcp_attempt_1 = self.settings.should_use_playwright_mcp(1)
-                with self.langfuse_tracker.observe_agent_attempt(
-                    attempt=1,
-                    provider=self.settings.agent_provider,
-                    model=self.settings.active_model,
-                    request=request,
-                    use_playwright_mcp=use_mcp_attempt_1,
-                ) as attempt_obs:
-                    codex_res = self.codex_adapter.run_codex(
-                        workspace_dir,
-                        request,
-                        use_playwright_mcp=use_mcp_attempt_1,
-                    )
-                    attempt_obs.record_result(codex_res)
-                total_tokens = merge_token_usage(total_tokens, codex_res.token_usage)
-
-                changed_files, generated_code, selectors = self._validate_traced_files(
-                    workspace_dir=workspace_dir,
-                    before_snapshot=before_snapshot,
-                    matched_scripts=codex_res.matched_scripts,
-                    attempt=1,
-                )
-
-                test_command = request.test_command or codex_res.test_command
                 run_framework = "pytest" if request.target_language == "python" else request.framework
                 base_url = request.base_url or (
                     request.target_environment
                     if request.target_environment and request.target_environment.startswith(("http://", "https://"))
                     else None
                 )
+                batches = self._build_request_batches(request)
+                total_batches = len(batches)
+                batches_completed = 0
+                verified_script: Optional[str] = None
+                test_command: Optional[str] = request.test_command
+                codex_res = None
 
-                execution_result = self._run_traced_tests(
-                    workspace_dir=workspace_dir,
-                    command=test_command,
-                    framework=run_framework,
-                    base_url=base_url,
-                    attempt=1,
-                )
-
-                failure_history: list[str] = []
-                while not execution_result.passed and retries_used < self.settings.max_retries:
-                    retries_used += 1
-                    logger.info("Job %s retrying AI fix (%d/%d)", job_id, retries_used, self.settings.max_retries)
-                    with self.langfuse_tracker.observe_step(
-                        "failure-aria-snapshot",
-                        as_type="retriever",
-                        input_data={"attempt": retries_used, "base_url": base_url},
-                    ) as aria_span:
-                        raw_snapshot = self.script_validator.capture_failure_aria_snapshot(
-                            repo_dir=workspace_dir,
-                            execution_result=execution_result,
-                            base_url=base_url,
+                for batch_idx, batch_request in enumerate(batches, start=1):
+                    batch_info = (batch_idx, total_batches) if total_batches > 1 else None
+                    if total_batches > 1:
+                        logger.info(
+                            "Job %s starting batch %d/%d",
+                            job_id,
+                            batch_idx,
+                            total_batches,
                         )
-                        aria_snapshot = (
-                            raw_snapshot.strip()
-                            if isinstance(raw_snapshot, str) and raw_snapshot.strip()
-                            else None
-                        )
-                        if aria_span is not None:
-                            aria_span.update(
-                                output={
-                                    "captured": aria_snapshot is not None,
-                                    "chars": len(aria_snapshot) if aria_snapshot else 0,
-                                }
-                            )
-                    if aria_snapshot:
-                        execution_result.aria_snapshot = aria_snapshot
 
-                    retry_attempt = retries_used + 1
-                    use_mcp_retry = self.settings.should_use_playwright_mcp(retry_attempt)
+                    use_mcp_attempt_1 = self.settings.should_use_playwright_mcp(1)
                     with self.langfuse_tracker.observe_agent_attempt(
-                        attempt=retry_attempt,
+                        attempt=1,
                         provider=self.settings.agent_provider,
                         model=self.settings.active_model,
-                        request=request,
-                        failure_context=execution_result.output_summary,
-                        aria_snapshot=aria_snapshot,
-                        use_playwright_mcp=use_mcp_retry,
-                    ) as retry_obs:
+                        request=batch_request,
+                        use_playwright_mcp=use_mcp_attempt_1,
+                    ) as attempt_obs:
                         codex_res = self.codex_adapter.run_codex(
                             workspace_dir,
-                            request,
-                            failure_context=execution_result.output_summary,
-                            aria_snapshot=aria_snapshot,
-                            use_playwright_mcp=use_mcp_retry,
-                            previous_failures=list(failure_history) or None,
+                            batch_request,
+                            use_playwright_mcp=use_mcp_attempt_1,
+                            verified_script=verified_script,
+                            batch_info=batch_info,
                         )
-                        retry_obs.record_result(codex_res)
-                    failure_history.append(
-                        self._summarize_failure_line(retries_used, execution_result.output_summary)
-                    )
+                        attempt_obs.record_result(codex_res)
                     total_tokens = merge_token_usage(total_tokens, codex_res.token_usage)
 
                     changed_files, generated_code, selectors = self._validate_traced_files(
                         workspace_dir=workspace_dir,
                         before_snapshot=before_snapshot,
                         matched_scripts=codex_res.matched_scripts,
-                        attempt=retries_used + 1,
+                        attempt=1,
                     )
 
                     test_command = request.test_command or codex_res.test_command or test_command
@@ -181,8 +130,113 @@ class JobOrchestrator:
                         command=test_command,
                         framework=run_framework,
                         base_url=base_url,
-                        attempt=retries_used + 1,
+                        attempt=1,
                     )
+
+                    batch_retries = 0
+                    failure_history: list[str] = []
+                    while not execution_result.passed and batch_retries < self.settings.max_retries:
+                        batch_retries += 1
+                        retries_used += 1
+                        logger.info(
+                            "Job %s%s retrying AI fix (%d/%d)",
+                            job_id,
+                            f" batch {batch_idx}/{total_batches}" if total_batches > 1 else "",
+                            batch_retries,
+                            self.settings.max_retries,
+                        )
+                        with self.langfuse_tracker.observe_step(
+                            "failure-aria-snapshot",
+                            as_type="retriever",
+                            input_data={
+                                "attempt": batch_retries,
+                                "base_url": base_url,
+                                **({"batch": batch_idx, "total_batches": total_batches} if total_batches > 1 else {}),
+                            },
+                        ) as aria_span:
+                            raw_snapshot = self.script_validator.capture_failure_aria_snapshot(
+                                repo_dir=workspace_dir,
+                                execution_result=execution_result,
+                                base_url=base_url,
+                            )
+                            aria_snapshot = (
+                                raw_snapshot.strip()
+                                if isinstance(raw_snapshot, str) and raw_snapshot.strip()
+                                else None
+                            )
+                            raw_dom = self.script_validator.capture_failure_dom_snippet(
+                                repo_dir=workspace_dir,
+                                execution_result=execution_result,
+                            )
+                            failure_dom_html = (
+                                raw_dom.strip()
+                                if isinstance(raw_dom, str) and raw_dom.strip()
+                                else None
+                            )
+                            if aria_span is not None:
+                                aria_span.update(
+                                    output={
+                                        "captured": aria_snapshot is not None,
+                                        "chars": len(aria_snapshot) if aria_snapshot else 0,
+                                        "dom_captured": failure_dom_html is not None,
+                                        "dom_chars": len(failure_dom_html) if failure_dom_html else 0,
+                                    }
+                                )
+                        if aria_snapshot:
+                            execution_result.aria_snapshot = aria_snapshot
+
+                        retry_attempt = batch_retries + 1
+                        use_mcp_retry = self.settings.should_use_playwright_mcp(retry_attempt)
+                        with self.langfuse_tracker.observe_agent_attempt(
+                            attempt=retry_attempt,
+                            provider=self.settings.agent_provider,
+                            model=self.settings.active_model,
+                            request=batch_request,
+                            failure_context=execution_result.output_summary,
+                            aria_snapshot=aria_snapshot,
+                            use_playwright_mcp=use_mcp_retry,
+                        ) as retry_obs:
+                            codex_res = self.codex_adapter.run_codex(
+                                workspace_dir,
+                                batch_request,
+                                failure_context=execution_result.output_summary,
+                                aria_snapshot=aria_snapshot,
+                                use_playwright_mcp=use_mcp_retry,
+                                previous_failures=list(failure_history) or None,
+                                failure_dom_html=failure_dom_html,
+                                verified_script=verified_script,
+                                batch_info=batch_info,
+                            )
+                            retry_obs.record_result(codex_res)
+                        failure_history.append(
+                            self._summarize_failure_line(batch_retries, execution_result.output_summary)
+                        )
+                        total_tokens = merge_token_usage(total_tokens, codex_res.token_usage)
+
+                        changed_files, generated_code, selectors = self._validate_traced_files(
+                            workspace_dir=workspace_dir,
+                            before_snapshot=before_snapshot,
+                            matched_scripts=codex_res.matched_scripts,
+                            attempt=retry_attempt,
+                        )
+
+                        test_command = request.test_command or codex_res.test_command or test_command
+                        execution_result = self._run_traced_tests(
+                            workspace_dir=workspace_dir,
+                            command=test_command,
+                            framework=run_framework,
+                            base_url=base_url,
+                            attempt=retry_attempt,
+                        )
+
+                    if execution_result.passed:
+                        batches_completed += 1
+                        verified_script = generated_code
+                    else:
+                        break
+
+                assert codex_res is not None
+                assert execution_result is not None
 
                 final_status = (
                     JobStatus.COMPLETED if execution_result.passed else JobStatus.FAILED
@@ -205,7 +259,11 @@ class JobOrchestrator:
                     token_usage=total_tokens,
                     retries_used=retries_used,
                     error=error_msg,
-                    metadata={"codex_summary": codex_res.summary},
+                    metadata={
+                        "codex_summary": codex_res.summary,
+                        "batches_total": total_batches,
+                        "batches_completed": batches_completed,
+                    },
                 )
                 if root_span is not None:
                     root_span.update(
@@ -329,6 +387,37 @@ class JobOrchestrator:
             if item.content and item.change_type != "deleted":
                 return item.content
         return None
+
+    def _build_request_batches(self, request: JobCreateRequest) -> List[JobCreateRequest]:
+        """Split a single-requirement step list into incremental chunks when configured."""
+        batch_size = self.settings.step_batch_size
+        if batch_size <= 0 or len(request.test_requirements) != 1:
+            return [request]
+
+        req = request.test_requirements[0]
+        if not isinstance(req, TestRequirement) or len(req.steps) <= batch_size:
+            return [request]
+
+        chunks = [
+            req.steps[start : start + batch_size]
+            for start in range(0, len(req.steps), batch_size)
+        ]
+        total = len(chunks)
+        batches: List[JobCreateRequest] = []
+        for idx, step_chunk in enumerate(chunks, start=1):
+            is_last = idx == total
+            chunk_req = req.model_copy(
+                update={
+                    "steps": step_chunk,
+                    "expected_result": (
+                        req.expected_result
+                        if is_last
+                        else f"All steps in batch {idx}/{total} pass cleanly."
+                    ),
+                }
+            )
+            batches.append(request.model_copy(update={"test_requirements": [chunk_req]}))
+        return batches
 
     @staticmethod
     def _summarize_failure_line(attempt: int, output_summary: Optional[str]) -> str:

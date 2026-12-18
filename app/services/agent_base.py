@@ -3,7 +3,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.api.schemas import JobCreateRequest, TokenUsage
 
@@ -27,6 +27,9 @@ def build_scripting_prompt(
     aria_snapshot: Optional[str] = None,
     use_playwright_mcp: bool = False,
     previous_failures: Optional[List[str]] = None,
+    failure_dom_html: Optional[str] = None,
+    verified_script: Optional[str] = None,
+    batch_info: Optional[Tuple[int, int]] = None,
 ) -> str:
     """Build the standardized QA automation prompt shared across CLI agents."""
     requirements_json = json.dumps(
@@ -76,6 +79,33 @@ def build_scripting_prompt(
         "8. Never hardcode counts, names, IDs, dates, or other data values observed during live inspection or in a previous run (e.g. `toHaveCount(6)` for table rows); shared/demo sites change between runs. Assert relative conditions instead (e.g. every row checkbox is checked, count is greater than 0) unless the test step itself specifies the exact value.",
         "9. Before finishing a retry, re-read the edited lines in the test file and confirm the change you describe in your summary is actually present.",
     ]
+
+    if batch_info is not None:
+        batch_idx, total_batches = batch_info
+        code_lang = "python" if language == "python" else "typescript" if language == "typescript" else "javascript"
+        if verified_script:
+            prompt_parts.extend(
+                [
+                    "",
+                    f"Incremental Batch Generation (Batch {batch_idx} of {total_batches}):",
+                    "The earlier batch(es) already PASSED validation. Their exact verified script is below and is LOCKED:",
+                    f"```{code_lang}",
+                    verified_script.rstrip(),
+                    "```",
+                    "Keep ALL already-passing earlier steps and assertions unchanged (do NOT rewrite, remove, or break them). "
+                    f"Append ONLY the new steps listed above for Batch {batch_idx} inside the same test body (reusing existing variables/locators where helpful).",
+                ]
+            )
+        else:
+            prompt_parts.extend(
+                [
+                    "",
+                    f"Incremental Batch Generation (Batch {batch_idx} of {total_batches}):",
+                    f"Generate `{default_file}` containing ONLY the steps listed above for Batch {batch_idx}. "
+                    "Later batches will append the remaining steps into this same test file, so keep the test structure clean and use clear variable names for shared UI containers/controls. "
+                    "Do NOT invent or include future steps not listed above.",
+                ]
+            )
 
     if use_playwright_mcp:
         prompt_parts.extend(
@@ -130,6 +160,19 @@ def build_scripting_prompt(
                 "Prefer Playwright semantic/text-anchored locators (e.g. getByRole, getByLabel, getByText, or anchoring from visible text) "
                 "rather than guessing CSS wrapper class names, and click the visible toggle/label/control when a native input is visually hidden. "
                 "Remember Rule 7: omit CSS `::after` trailing `*` and never match CSS `::before` icon-font glyphs with `getByText()`.",
+            ]
+        )
+
+    if failure_dom_html:
+        prompt_parts.extend(
+            [
+                "",
+                "Captured Live DOM HTML Snippet on Failure (around the failing element, already authenticated):",
+                "```html",
+                failure_dom_html.strip(),
+                "```",
+                "Use the exact HTML tags, class names, and parent/child nesting shown above when fixing custom widgets "
+                "(chips, icons, toggles, checkboxes) — do NOT guess tag names or CSS classes.",
             ]
         )
 

@@ -75,6 +75,39 @@ const maxChars = Number(process.argv[2] || 3500);
 """.strip()
 
 
+_FAILURE_DOM_RUNNER_STEM = "_ai_failure_dom_runner"
+_FAILURE_DOM_FILENAME = "failure-dom.html"
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", flags=re.DOTALL)
+_VUE_SCOPE_ATTR_RE = re.compile(r'\s+data-v-[a-zA-Z0-9_-]+(?:="[^"]*")?')
+_INLINE_STYLE_ATTR_RE = re.compile(r'\s+style="[^"]*"', flags=re.IGNORECASE)
+_XMLNS_ATTR_RE = re.compile(r'\s+xmlns(?::[a-zA-Z0-9_-]+)?="[^"]*"', flags=re.IGNORECASE)
+
+
+def _build_failure_dom_runner(target_rel: str, out_path: str) -> str:
+    return (
+        "const fs = require('fs');\n"
+        "const path = require('path');\n"
+        "const { test } = require('@playwright/test');\n"
+        "test.afterEach(async ({ page }, testInfo) => {\n"
+        "  if (testInfo.status === testInfo.expectedStatus) return;\n"
+        "  try {\n"
+        "    const html = await page.evaluate(() => {\n"
+        "      if (!document.body) return '';\n"
+        "      const clone = document.body.cloneNode(true);\n"
+        "      for (const el of clone.querySelectorAll('script, style, noscript, svg path')) {\n"
+        "        el.remove();\n"
+        "      }\n"
+        "      return clone.innerHTML;\n"
+        "    });\n"
+        f"    const outPath = {json.dumps(out_path)};\n"
+        "    fs.mkdirSync(path.dirname(outPath), { recursive: true });\n"
+        "    fs.writeFileSync(outPath, html || '', 'utf8');\n"
+        "  } catch (_) {}\n"
+        "});\n"
+        f"require({json.dumps(target_rel)});\n"
+    )
+
+
 class SecurityValidationError(ValueError):
     """Raised when modified files violate repository path or extension policies."""
 
@@ -138,6 +171,19 @@ class ScriptValidator:
         resolved_command = (command or self._default_command(framework)).strip()
         cmd_parts = shlex.split(resolved_command)
 
+        failure_dom_path = repo_dir / "reports" / _FAILURE_DOM_FILENAME
+        if failure_dom_path.exists():
+            try:
+                failure_dom_path.unlink()
+            except OSError:
+                pass
+
+        runner_path: Optional[Path] = None
+        if framework == "playwright" and self.settings.capture_failure_dom_on_failure:
+            cmd_parts, runner_path = self._maybe_wrap_playwright_runner(
+                repo_dir, cmd_parts, failure_dom_path
+            )
+
         env = os.environ.copy()
         if base_url:
             env["BASE_URL"] = base_url
@@ -178,6 +224,12 @@ class ScriptValidator:
                 duration_seconds=duration,
                 output_summary=f"Test execution timed out after {self.settings.execution_timeout_seconds}s",
             )
+        finally:
+            if runner_path is not None and runner_path.exists():
+                try:
+                    runner_path.unlink()
+                except OSError:
+                    pass
 
     def capture_failure_aria_snapshot(
         self,
@@ -201,6 +253,117 @@ class ScriptValidator:
 
         probed = self._probe_live_aria_snapshot(repo_dir, target_url)
         return self._truncate_snapshot(probed, keywords=keywords) if probed else None
+
+    def _maybe_wrap_playwright_runner(
+        self,
+        repo_dir: Path,
+        cmd_parts: List[str],
+        failure_dom_path: Path,
+    ) -> tuple[List[str], Optional[Path]]:
+        """Wrap a single Playwright JS/TS spec with an afterEach DOM HTML dumper."""
+        spec_indices = [
+            idx
+            for idx, part in enumerate(cmd_parts)
+            if not part.startswith("-")
+            and part.endswith((".spec.js", ".test.js", ".spec.ts", ".test.ts"))
+        ]
+        if len(spec_indices) != 1:
+            return cmd_parts, None
+
+        idx = spec_indices[0]
+        target_rel_arg = cmd_parts[idx]
+        target_path = (repo_dir / target_rel_arg).resolve()
+        try:
+            target_path.relative_to(repo_dir.resolve())
+        except ValueError:
+            return cmd_parts, None
+        if not target_path.is_file():
+            return cmd_parts, None
+
+        suffix = ".spec.ts" if target_rel_arg.endswith(".ts") else ".spec.js"
+        tests_dir = repo_dir / "tests"
+        runner_dir = tests_dir if tests_dir.is_dir() else target_path.parent
+        runner_path = runner_dir / f"{_FAILURE_DOM_RUNNER_STEM}{suffix}"
+        rel_import = os.path.relpath(target_path, runner_dir).replace("\\", "/")
+        if not rel_import.startswith("."):
+            rel_import = f"./{rel_import}"
+
+        try:
+            runner_path.write_text(
+                _build_failure_dom_runner(rel_import, str(failure_dom_path.resolve())),
+                encoding="utf-8",
+            )
+        except OSError:
+            return cmd_parts, None
+
+        wrapped = list(cmd_parts)
+        wrapped[idx] = runner_path.relative_to(repo_dir).as_posix()
+        return wrapped, runner_path
+
+    def capture_failure_dom_snippet(
+        self,
+        repo_dir: Path,
+        execution_result: ExecutionResult,
+    ) -> Optional[str]:
+        """Read and slice a compact authenticated HTML snippet captured at test failure."""
+        if not self.settings.capture_failure_dom_on_failure:
+            return None
+
+        dom_path = repo_dir / "reports" / _FAILURE_DOM_FILENAME
+        if not dom_path.is_file():
+            return None
+        try:
+            raw_html = dom_path.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            return None
+        if not raw_html:
+            return None
+
+        cleaned = _HTML_COMMENT_RE.sub("", raw_html)
+        cleaned = _VUE_SCOPE_ATTR_RE.sub("", cleaned)
+        cleaned = _INLINE_STYLE_ATTR_RE.sub("", cleaned)
+        cleaned = _XMLNS_ATTR_RE.sub("", cleaned)
+        cleaned = re.sub(r">\s+<", "><", cleaned)
+        cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+
+        limit = self.settings.failure_dom_max_chars
+        if len(cleaned) <= limit:
+            return cleaned
+
+        keywords = self._extract_failure_keywords(execution_result.output_summary)
+        lowered = cleaned.lower()
+        anchor: Optional[int] = None
+        for kw in keywords:
+            pos = lowered.find(kw.lower())
+            if pos != -1:
+                anchor = pos
+                break
+        if anchor is None:
+            main_pos = lowered.find("<main")
+            anchor = main_pos if main_pos != -1 else 0
+
+        budget = limit - 40 if limit > 120 else limit
+        start = max(0, anchor - int(budget * 0.4))
+        end = min(len(cleaned), start + budget)
+        if end - start < budget and start > 0:
+            start = max(0, end - budget)
+
+        # Snap boundaries to nearby tag edges when possible to keep markup readable.
+        if start > 0:
+            tag_open = cleaned.rfind("<", max(0, start - 80), start + 1)
+            if tag_open != -1:
+                start = tag_open
+        if end < len(cleaned):
+            tag_close = cleaned.find(">", end, min(len(cleaned), end + 80))
+            if tag_close != -1:
+                end = tag_close + 1
+
+        snippet = cleaned[start:end].strip()
+        if start > 0:
+            snippet = "... " + snippet
+        if end < len(cleaned):
+            snippet = snippet + " ..."
+        return snippet
 
     def _read_playwright_error_context(self, repo_dir: Path) -> Optional[str]:
         candidates: List[Path] = []

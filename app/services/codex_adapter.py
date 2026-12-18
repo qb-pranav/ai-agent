@@ -3,7 +3,7 @@ import logging
 import os
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
     import tomllib
@@ -55,6 +55,9 @@ class CodexAdapter:
         aria_snapshot: Optional[str] = None,
         use_playwright_mcp: bool = False,
         previous_failures: Optional[List[str]] = None,
+        failure_dom_html: Optional[str] = None,
+        verified_script: Optional[str] = None,
+        batch_info: Optional[Tuple[int, int]] = None,
     ) -> str:
         return build_scripting_prompt(
             request,
@@ -62,6 +65,9 @@ class CodexAdapter:
             aria_snapshot=aria_snapshot,
             use_playwright_mcp=use_playwright_mcp,
             previous_failures=previous_failures,
+            failure_dom_html=failure_dom_html,
+            verified_script=verified_script,
+            batch_info=batch_info,
         )
 
     def run_codex(
@@ -72,6 +78,9 @@ class CodexAdapter:
         aria_snapshot: Optional[str] = None,
         use_playwright_mcp: bool = False,
         previous_failures: Optional[List[str]] = None,
+        failure_dom_html: Optional[str] = None,
+        verified_script: Optional[str] = None,
+        batch_info: Optional[Tuple[int, int]] = None,
     ) -> CodexResponse:
         prompt = self.build_prompt(
             request,
@@ -79,6 +88,9 @@ class CodexAdapter:
             aria_snapshot=aria_snapshot,
             use_playwright_mcp=use_playwright_mcp,
             previous_failures=previous_failures,
+            failure_dom_html=failure_dom_html,
+            verified_script=verified_script,
+            batch_info=batch_info,
         )
         cmd = [
             self.settings.codex_bin,

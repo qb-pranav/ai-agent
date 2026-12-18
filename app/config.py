@@ -42,11 +42,14 @@ class Settings(BaseSettings):
     playwright_mcp_mode: Literal["always", "on_retry", "off"] = "always"
 
     max_retries: int = Field(default=2, ge=0, le=5)
+    step_batch_size: int = Field(default=6, ge=0, le=50)
 
     execution_timeout_seconds: int = Field(default=180, ge=10, le=1800)
     capture_aria_snapshot_on_failure: bool = True
     aria_snapshot_max_chars: int = Field(default=3500, ge=500, le=12000)
     aria_snapshot_timeout_seconds: int = Field(default=20, ge=5, le=120)
+    capture_failure_dom_on_failure: bool = True
+    failure_dom_max_chars: int = Field(default=1800, ge=300, le=8000)
     restricted_path_prefixes: str = ".git/,.github/,node_modules/,.env"
     allowed_modification_extensions: str = ".ts,.js,.py,.json,.md"
 

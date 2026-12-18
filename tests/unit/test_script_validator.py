@@ -259,3 +259,65 @@ def test_capture_failure_aria_snapshot_skips_error_details_fence_for_page_snapsh
     assert "Include Past Employees" in captured
     assert "- checkbox" in captured
 
+
+def test_run_tests_wraps_single_spec_for_failure_dom_and_cleans_up(
+    test_settings: Settings,
+    tmp_path: Path,
+) -> None:
+    validator = ScriptValidator(test_settings)
+    (tmp_path / "node_modules").mkdir()
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "login.spec.js").write_text("// test\n", encoding="utf-8")
+
+    seen_cmd: list[str] = []
+
+    def fake_run(cmd, **kwargs):
+        seen_cmd.extend(cmd)
+        runner = tmp_path / cmd[-1]
+        assert runner.is_file()
+        assert "require(\"./login.spec.js\")" in runner.read_text(encoding="utf-8")
+        return MagicMock(returncode=0, stdout="1 passed", stderr="")
+
+    with patch("app.services.script_validator.subprocess.run", side_effect=fake_run):
+        res = validator.run_tests(tmp_path, command="npx playwright test tests/login.spec.js")
+
+    assert res.passed is True
+    assert res.command == "npx playwright test tests/login.spec.js"
+    assert seen_cmd[-1] == "tests/_ai_failure_dom_runner.spec.js"
+    assert not (tests_dir / "_ai_failure_dom_runner.spec.js").exists()
+
+
+def test_capture_failure_dom_snippet_cleans_and_centers_around_keyword(
+    test_settings: Settings,
+    tmp_path: Path,
+) -> None:
+    settings = test_settings.model_copy(update={"failure_dom_max_chars": 300})
+    validator = ScriptValidator(settings)
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    html = (
+        "<!-- comment -->"
+        + ("<div data-v-123=\"\" style=\"color:red\">nav item</div>" * 20)
+        + '<span data-v-ab12="" class="oxd-chip">Pending Approval<i data-v-ab12="" class="oxd-icon bi-x"></i></span>'
+        + ("<div>footer</div>" * 20)
+    )
+    (reports_dir / "failure-dom.html").write_text(html, encoding="utf-8")
+
+    failed = ExecutionResult(
+        passed=False,
+        exit_code=1,
+        command="npx playwright test tests/login.spec.js",
+        output_summary="waiting for getByText('Pending Approval').locator('i')",
+    )
+    snippet = validator.capture_failure_dom_snippet(tmp_path, failed)
+
+    assert snippet is not None
+    assert "data-v-" not in snippet
+    assert "style=" not in snippet
+    assert "<!--" not in snippet
+    assert '<span class="oxd-chip">Pending Approval<i class="oxd-icon bi-x"></i></span>' in snippet
+
+    disabled = ScriptValidator(test_settings.model_copy(update={"capture_failure_dom_on_failure": False}))
+    assert disabled.capture_failure_dom_snippet(tmp_path, failed) is None
+

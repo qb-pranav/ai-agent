@@ -1,7 +1,7 @@
 import json
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.api.schemas import JobCreateRequest, TokenUsage
 from app.config import Settings
@@ -38,6 +38,9 @@ class GeminiAdapter:
         aria_snapshot: Optional[str] = None,
         use_playwright_mcp: bool = False,
         previous_failures: Optional[List[str]] = None,
+        failure_dom_html: Optional[str] = None,
+        verified_script: Optional[str] = None,
+        batch_info: Optional[Tuple[int, int]] = None,
     ) -> str:
         return build_scripting_prompt(
             request,
@@ -45,6 +48,9 @@ class GeminiAdapter:
             aria_snapshot=aria_snapshot,
             use_playwright_mcp=use_playwright_mcp,
             previous_failures=previous_failures,
+            failure_dom_html=failure_dom_html,
+            verified_script=verified_script,
+            batch_info=batch_info,
         )
 
     def run_codex(
@@ -55,6 +61,9 @@ class GeminiAdapter:
         aria_snapshot: Optional[str] = None,
         use_playwright_mcp: bool = False,
         previous_failures: Optional[List[str]] = None,
+        failure_dom_html: Optional[str] = None,
+        verified_script: Optional[str] = None,
+        batch_info: Optional[Tuple[int, int]] = None,
     ) -> CodexResponse:
         """Uniform adapter entrypoint used by JobOrchestrator."""
         return self.run_gemini(
@@ -64,6 +73,9 @@ class GeminiAdapter:
             aria_snapshot=aria_snapshot,
             use_playwright_mcp=use_playwright_mcp,
             previous_failures=previous_failures,
+            failure_dom_html=failure_dom_html,
+            verified_script=verified_script,
+            batch_info=batch_info,
         )
 
     def run_gemini(
@@ -74,6 +86,9 @@ class GeminiAdapter:
         aria_snapshot: Optional[str] = None,
         use_playwright_mcp: bool = False,
         previous_failures: Optional[List[str]] = None,
+        failure_dom_html: Optional[str] = None,
+        verified_script: Optional[str] = None,
+        batch_info: Optional[Tuple[int, int]] = None,
     ) -> CodexResponse:
         prompt = self.build_prompt(
             request,
@@ -81,6 +96,9 @@ class GeminiAdapter:
             aria_snapshot=aria_snapshot,
             use_playwright_mcp=use_playwright_mcp,
             previous_failures=previous_failures,
+            failure_dom_html=failure_dom_html,
+            verified_script=verified_script,
+            batch_info=batch_info,
         )
         cmd = [
             self.settings.gemini_bin,

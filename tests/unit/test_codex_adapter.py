@@ -162,6 +162,28 @@ def test_build_prompt_includes_playwright_mcp_instructions_when_enabled(
     assert "- Attempt 1: Error: strict mode violation" in retry_prompt
 
 
+def test_build_prompt_includes_batch_info_verified_script_and_failure_dom(
+    test_settings: Settings,
+    sample_job_request: JobCreateRequest,
+) -> None:
+    adapter = CodexAdapter(test_settings)
+    batch1 = adapter.build_prompt(sample_job_request, batch_info=(1, 3))
+    assert "Incremental Batch Generation (Batch 1 of 3):" in batch1
+    assert "Do NOT invent or include future steps" in batch1
+
+    batch2 = adapter.build_prompt(
+        sample_job_request,
+        batch_info=(2, 3),
+        verified_script="test('x', async ({ page }) => {\n  await page.goto('/');\n});",
+        failure_dom_html='<span class="oxd-chip">Pending Approval<i class="bi-x"></i></span>',
+    )
+    assert "Incremental Batch Generation (Batch 2 of 3):" in batch2
+    assert "LOCKED" in batch2
+    assert "await page.goto('/');" in batch2
+    assert "Captured Live DOM HTML Snippet on Failure" in batch2
+    assert '<span class="oxd-chip">Pending Approval<i class="bi-x"></i></span>' in batch2
+
+
 def test_run_codex_playwright_mcp_override_depends_on_config_toml(
     test_settings: Settings,
     sample_job_request: JobCreateRequest,

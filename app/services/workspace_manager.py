@@ -206,6 +206,8 @@ class WorkspaceManager:
             dirs[:] = [d for d in dirs if d not in _IGNORED_DIRS]
             root_path = Path(root)
             for name in filenames:
+                if name.startswith("_ai_failure_dom_runner."):
+                    continue
                 collected.append(root_path / name)
         return collected
 
