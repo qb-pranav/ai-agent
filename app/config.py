@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     workspace_root: Path = Path("./workspaces")
     cleanup_workspace: bool = True
 
-    agent_provider: Literal["codex", "gemini"] = "codex"
+    agent_provider: Literal["codex", "gemini", "llm_gateway"] = "codex"
 
     codex_bin: str = "codex"
     codex_model: str = "gpt-6-luna"
@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     gemini_bin: str = "gemini"
     gemini_model: str = "gemini-2.5-flash"
     gemini_timeout_seconds: int = Field(default=600, ge=10, le=3600)
+
+    llm_gateway_url: Optional[str] = None
+    llm_gateway_completion_path: str = "/v1/chat/completions"
+    llm_gateway_api_key: Optional[SecretStr] = None
+    llm_gateway_model: str = "gpt-5-mini"
+    llm_gateway_timeout_seconds: int = Field(default=120, ge=10, le=600)
 
     enable_playwright_mcp: bool = False
     playwright_mcp_mode: Literal["always", "on_retry", "off"] = "always"
@@ -85,6 +91,8 @@ class Settings(BaseSettings):
         """Model name corresponding to the configured agent provider."""
         if self.agent_provider == "gemini":
             return self.gemini_model
+        if self.agent_provider == "llm_gateway":
+            return self.llm_gateway_model
         return self.codex_model
 
     @property
@@ -97,6 +105,8 @@ class Settings(BaseSettings):
 
     def should_use_playwright_mcp(self, attempt: int) -> bool:
         """Return whether Playwright MCP should be active for the given 1-based attempt."""
+        if self.agent_provider == "llm_gateway":
+            return False
         if not self.enable_playwright_mcp or self.playwright_mcp_mode == "off":
             return False
         if self.playwright_mcp_mode == "always":

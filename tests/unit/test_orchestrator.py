@@ -12,6 +12,7 @@ from app.config import Settings
 from app.db.repository import JobRepository
 from app.services.codex_adapter import CodexAdapter, CodexResponse
 from app.services.gemini_adapter import GeminiAdapter
+from app.services.llm_gateway_adapter import LlmGatewayAdapter
 from app.services.orchestrator import JobOrchestrator
 
 
@@ -162,6 +163,10 @@ def test_orchestrator_selects_adapter_from_agent_provider(
     gemini_settings = test_settings.model_copy(update={"agent_provider": "gemini"})
     gemini_orch = JobOrchestrator(settings=gemini_settings, repository=repository)
     assert isinstance(gemini_orch.codex_adapter, GeminiAdapter)
+
+    gw_settings = test_settings.model_copy(update={"agent_provider": "llm_gateway"})
+    gw_orch = JobOrchestrator(settings=gw_settings, repository=repository)
+    assert isinstance(gw_orch.codex_adapter, LlmGatewayAdapter)
 
 
 def test_settings_should_use_playwright_mcp_modes_and_timeouts(test_settings: Settings) -> None:

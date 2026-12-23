@@ -14,18 +14,21 @@ from app.db.repository import JobRepository
 from app.services.codex_adapter import CodexAdapter
 from app.services.gemini_adapter import GeminiAdapter
 from app.services.langfuse_tracker import LangfuseTracker
+from app.services.llm_gateway_adapter import LlmGatewayAdapter
 from app.services.reporting import merge_token_usage
 from app.services.script_validator import ScriptValidator
 from app.services.workspace_manager import WorkspaceManager
 
 logger = logging.getLogger(__name__)
 
-AgentAdapter = Union[CodexAdapter, GeminiAdapter]
+AgentAdapter = Union[CodexAdapter, GeminiAdapter, LlmGatewayAdapter]
 
 
 def build_agent_adapter(settings: Settings) -> AgentAdapter:
     if settings.agent_provider == "gemini":
         return GeminiAdapter(settings)
+    if settings.agent_provider == "llm_gateway":
+        return LlmGatewayAdapter(settings)
     return CodexAdapter(settings)
 
 
