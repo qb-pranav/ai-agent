@@ -49,6 +49,53 @@ def _extract_code_block(text: str, language: str) -> Optional[str]:
     return None
 
 
+def _is_gemini_model(model: str) -> bool:
+    return "gemini" in (model or "").lower()
+
+
+def _extract_gemini_content(payload: Dict[str, Any]) -> str:
+    candidates = payload.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        raise LlmGatewayExecutionError("Gemini gateway response missing 'candidates' field")
+    first = candidates[0] if isinstance(candidates[0], dict) else {}
+    content = first.get("content") if isinstance(first.get("content"), dict) else {}
+    parts = content.get("parts")
+    if not isinstance(parts, list) or not parts:
+        raise LlmGatewayExecutionError("Gemini gateway response missing content parts")
+    texts = [
+        part["text"]
+        for part in parts
+        if isinstance(part, dict) and isinstance(part.get("text"), str) and not part.get("thought")
+    ]
+    if not texts:
+        texts = [
+            part["text"]
+            for part in parts
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        ]
+    if not texts:
+        raise LlmGatewayExecutionError("Gemini gateway response contained no text parts")
+    return "\n".join(texts)
+
+
+def _extract_gemini_token_usage(payload: Dict[str, Any]) -> TokenUsage:
+    meta = payload.get("usageMetadata")
+    if not isinstance(meta, dict):
+        return TokenUsage()
+    prompt_tokens = int(meta.get("promptTokenCount") or 0)
+    cached_tokens = int(meta.get("cachedContentTokenCount") or 0)
+    candidates_tokens = int(meta.get("candidatesTokenCount") or 0)
+    thoughts_tokens = int(meta.get("thoughtsTokenCount") or 0)
+    output_tokens = candidates_tokens + thoughts_tokens
+    total_tokens = int(meta.get("totalTokenCount") or (prompt_tokens + output_tokens))
+    return TokenUsage(
+        input_tokens=prompt_tokens,
+        cached_input_tokens=cached_tokens,
+        output_tokens=output_tokens,
+        total_tokens=total_tokens,
+    )
+
+
 def _extract_message_content(payload: Dict[str, Any]) -> str:
     choices = payload.get("choices")
     if not isinstance(choices, list) or not choices:
@@ -125,6 +172,14 @@ class LlmGatewayAdapter:
                 model = supporting[0].strip()
         if not model:
             raise LlmGatewayExecutionError("LLM_GATEWAY_MODEL is not configured")
+
+        if _is_gemini_model(model):
+            normalized_model = model.removeprefix("models/")
+            if host_url.rstrip("/").endswith(":generateContent"):
+                endpoint = host_url.rstrip("/")
+            else:
+                endpoint = f"{host_url.rstrip('/')}/v1beta/models/{normalized_model}:generateContent"
+            return endpoint, api_key, normalized_model
 
         path = (self.settings.llm_gateway_completion_path or "/v1/chat/completions").strip()
         if host_url.rstrip("/").endswith(path.rstrip("/")):
@@ -237,31 +292,46 @@ class LlmGatewayAdapter:
             current_script=current_script,
         )
 
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
-        body = {
-            "model": model,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": (
-                        "You are an expert QA Automation Engineer. Return the complete standalone "
-                        "test script in a single fenced code block followed by the required JSON summary block."
-                    ),
-                },
-                {"role": "user", "content": prompt},
-            ],
-        }
+        system_instruction = (
+            "You are an expert QA Automation Engineer. Return the complete standalone "
+            "test script in a single fenced code block followed by the required JSON summary block."
+        )
+        is_gemini = _is_gemini_model(model)
+        if is_gemini:
+            headers = {"Content-Type": "application/json"}
+            params: Optional[Dict[str, str]] = {"key": api_key}
+            body: Dict[str, Any] = {
+                "systemInstruction": {"parts": [{"text": system_instruction}]},
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [{"text": prompt}],
+                    }
+                ],
+            }
+        else:
+            headers = {
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            }
+            params = None
+            body = {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": system_instruction},
+                    {"role": "user", "content": prompt},
+                ],
+            }
 
         try:
-            response = httpx.post(
-                endpoint,
-                headers=headers,
-                json=body,
-                timeout=self.settings.llm_gateway_timeout_seconds,
-            )
+            post_kwargs: Dict[str, Any] = {
+                "headers": headers,
+                "json": body,
+                "timeout": self.settings.llm_gateway_timeout_seconds,
+            }
+            if params is not None:
+                post_kwargs["params"] = params
+            response = httpx.post(endpoint, **post_kwargs)
         except httpx.TimeoutException as exc:
             raise LlmGatewayExecutionError(
                 f"LLM Gateway request timed out after {self.settings.llm_gateway_timeout_seconds}s"
@@ -287,8 +357,12 @@ class LlmGatewayAdapter:
             err = payload.get("error") or payload.get("detail")
             raise LlmGatewayExecutionError(f"LLM Gateway error: {err}")
 
-        content = _extract_message_content(payload)
-        token_usage = _extract_token_usage(payload)
+        if is_gemini:
+            content = _extract_gemini_content(payload)
+            token_usage = _extract_gemini_token_usage(payload)
+        else:
+            content = _extract_message_content(payload)
+            token_usage = _extract_token_usage(payload)
         code = _extract_code_block(content, request.target_language)
         if not code:
             raise LlmGatewayExecutionError(

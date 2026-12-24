@@ -105,7 +105,7 @@ def test_run_gateway_includes_current_script_on_retry_and_uses_genai_fallback(
             "genai_params": {
                 "host_url": "https://gateway.example.com/",
                 "ai_token": "per-request-token",
-                "supporting_models": ["gemini-3.5-flash"],
+                "supporting_models": ["gpt-5-mini"],
             }
         }
     )
@@ -144,7 +144,72 @@ def test_run_gateway_includes_current_script_on_retry_and_uses_genai_fallback(
     assert '<button class="btn">Login</button>' in user_prompt
     assert post_mock.call_args.args[0] == "https://gateway.example.com/v1/chat/completions"
     assert post_mock.call_args.kwargs["headers"]["Authorization"] == "Bearer per-request-token"
-    assert post_mock.call_args.kwargs["json"]["model"] == "gemini-3.5-flash"
+    assert post_mock.call_args.kwargs["json"]["model"] == "gpt-5-mini"
+
+
+def test_run_gateway_routes_gemini_models_to_generate_content(
+    test_settings: Settings,
+    sample_job_request: JobCreateRequest,
+    tmp_path: Path,
+) -> None:
+    settings = _gateway_settings(
+        test_settings,
+        llm_gateway_model="gemini-2.5-flash",
+    )
+    adapter = LlmGatewayAdapter(settings)
+    script_body = "const { test } = require('@playwright/test');\ntest('ok', async () => {});\n"
+
+    mock_response = MagicMock(
+        status_code=200,
+        json=MagicMock(
+            return_value={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": "internal thought", "thought": True},
+                                {
+                                    "text": (
+                                        f"```javascript\n{script_body}```\n"
+                                        '```json\n{"action_taken": "generated", '
+                                        '"matched_scripts": ["tests/generated_test.spec.js"], '
+                                        '"test_command": "npx playwright test tests/generated_test.spec.js", '
+                                        '"summary": "Generated with Gemini gateway"}\n```'
+                                    )
+                                },
+                            ]
+                        }
+                    }
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 1200,
+                    "cachedContentTokenCount": 400,
+                    "candidatesTokenCount": 180,
+                    "thoughtsTokenCount": 20,
+                    "totalTokenCount": 1400,
+                },
+            }
+        ),
+    )
+
+    with patch("app.services.llm_gateway_adapter.httpx.post", return_value=mock_response) as post_mock:
+        res = adapter.run_codex(tmp_path, sample_job_request)
+
+    assert res.summary == "Generated with Gemini gateway"
+    assert res.token_usage.input_tokens == 1200
+    assert res.token_usage.cached_input_tokens == 400
+    assert res.token_usage.output_tokens == 200
+    assert res.token_usage.total_tokens == 1400
+    assert (tmp_path / "tests" / "generated_test.spec.js").read_text(encoding="utf-8") == script_body
+
+    call_args = post_mock.call_args
+    assert (
+        call_args.args[0]
+        == "https://llmgateway.qburst.build/v1beta/models/gemini-2.5-flash:generateContent"
+    )
+    assert call_args.kwargs["params"] == {"key": "gw-secret-key"}
+    assert "Authorization" not in call_args.kwargs["headers"]
+    assert call_args.kwargs["json"]["contents"][0]["role"] == "user"
 
 
 def test_run_gateway_error_cases(
